@@ -1,0 +1,224 @@
+# Organon (`orgn`)
+
+**Organ (Brain & Immune) · Organism (Reflex & Sleep) · Organization (Roles & Separation of Powers)**  
+面向所有 AI Agent（Antigravity、Claude Code、Codex、Cursor、OpenCode）与 Headless Runner 的零依赖本地上下文操作系统。
+
+> 词源三关：**Organ**（器官：大脑皮层与免疫系统）· **Organism**（生命体：脊髓反射与睡眠修剪）· **Organization**（社会组织：岗位分工与三权分立），同时致敬亚里士多德方法论总集 *Organon*（工具论）。
+
+---
+
+## 为什么需要 Organon？
+
+把 200 个工具、80 个技能、300 篇文档和 60 KB 历史记忆全塞进系统提示词，等于让大脑 **100% 神经元同时放电**——注意力腐化、规则截断、Token 暴涨、重复踩坑。
+
+Organon 把生物**大脑、人体、社会组织**的演化智慧压缩进一个纯 Python 零依赖底座：
+
+1. **Organ · 大脑与免疫**：树形稀疏激活（L0→L1→L2）+ 叶子间先天引用/赫布共激活突触（`⚡`）+ 自动从复盘/事故报告（`retro*.md` / `postmortem*.md` / `incident*.md`）生长免疫抗体（`🛡️`）。
+2. **Organism · 身体本能**：0-Token 脊髓反射门禁自动探测（`gate.sh` / `Makefile` / `package.json` / `pyproject.toml` / `Cargo.toml` / `go.mod`）+ `orgn prune` 夜间睡眠修剪过期弱突触（免疫抗体永不遗忘）。
+3. **Organization · 社会制度**：内置跨语言通用岗位 `builder` / `verifier` / `auditor` / `investigator`，支持任意仓库用 `.agents/roles.json` 扩展领域岗位，在契约层强制「建造者 ≠ 验收者」的三权分立。
+
+---
+
+## 一、三层整体架构图
+
+```mermaid
+flowchart TB
+    Host["Agent / Headless Runner (Antigravity · Claude · Codex · Cursor · CI)"]
+
+    subgraph Organization["Organization (社会组织层：岗位与三权分立)"]
+        Role["orgn role / organon_role"]
+        Contract["Separation of Powers (Builder != Verifier != Auditor)"]
+    end
+
+    subgraph Brain["Organ · Brain (大脑皮层：L0/L1/L2 稀疏树 + 横向突触)"]
+        Trunk["L0 Tree Trunk (organon_tree)"]
+        B1["skill:// (SKILL.md)"]
+        B2["doc:// (docs/Docs/**/*.md, 屏蔽归档)"]
+        B3["rule:// (AGENTS.md / CLAUDE.md / .agents/rules)"]
+        B4["mcp:// (MCP Servers)"]
+        B5["memory:// (BOOTSTRAP & AMH CLI)"]
+        Synapse["⚡ Lateral Synapses (Innate + Hebbian 14d Decay)"]
+    end
+
+    subgraph Organism["Organism & Immune (人体生理层：本能与免疫)"]
+        Reflex["⚡ Spinal Reflex (0-Token Hooks / Test & Lint Gates)"]
+        Immune["🛡️ Immune Antibodies (retro/postmortem/incident + SQLite)"]
+        Prune["🌙 Sleep Consolidation (orgn prune)"]
+    end
+
+    Host --> Role
+    Role --> Contract
+    Role --> Trunk
+    Host --> Trunk
+    Trunk --> B1 & B2 & B3 & B4 & B5
+    B1 <--> Synapse
+    B2 <--> Synapse
+    B3 <--> Synapse
+    B4 <--> Synapse
+    B5 <--> Synapse
+    B2 -.-> Immune
+    B3 -.-> Immune
+    Role --> Reflex
+    Synapse --> Prune
+```
+
+---
+
+## 二、核心工作流：L0 → L1 → L2 与突触/免疫联想
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Agent / Headless
+    participant T as OrganonTree (L0/L1/L2)
+    participant S as SynapseGraph (SQLite)
+    participant I as Immune Scanner (retro/postmortem)
+
+    A->>T: L0 organon_tree(root)
+    T-->>A: 5 个分枝计数 + 已持久化突触数
+    A->>T: L1 organon_search(query="auth token")
+    T-->>A: 仅返回命中叶子的 URI + 1 行摘要
+    A->>T: L2 organon_activate(uri, session_id)
+    T->>S: record_activation(session_id, uri) 强化近期共激活赫布边
+    T->>S: spread(uri, content) 计算先天引用 + 赫布衰减权重
+    T->>I: scan_retro_antibodies(root, content) 提取历史事故免疫抗体
+    T-->>A: 返回单叶正文 (<=200行) + [⚡关联突触] + [🛡️免疫抗体]
+```
+
+### 四种叶子突触机制
+
+| 类型 | 标识 | 生成方式 | 生命周期 |
+| --- | --- | --- | --- |
+| **先天结构突触** | `innate` | 自动扫描正文中的 `skill://` / `doc://` / `rule://` URI、文件路径与技能名提及 | 实时计算，随源码/文档更新 |
+| **赫布共激活突触** | `hebbian` | 同一 `session_id` 在 30 分钟窗口内先后激活两个叶子，自动双向强化权重 | 14 天半衰期衰减，弱边由 `orgn prune` 清理 |
+| **显式业务突触** | `explicit` | 通过 `orgn synapses A --connect B` 手动焊接 | 持久保留，不随时间衰减 |
+| **免疫抗体突触** | `antibody` | 自动扫描 `retro*` / `postmortem*` / `incident*` / `.agents/antibodies.json` 或 `orgn antibody` 注册 | 永久免疫记忆，休眠修剪绝不删除 |
+
+---
+
+## 三、社会组织分工与三权分立流程
+
+```mermaid
+flowchart LR
+    U["Task / Issue"] --> B["builder\norgn role builder"]
+    B --> R["Spinal Reflex (0-Token)\ntests / lint / gate"]
+    R -- "Pass" --> V["verifier\norgn role verifier"]
+    R -- "Fail" --> B
+    V --> G["Independent Assertions & Gate"]
+    G -- "Pass" --> A["auditor\norgn role auditor"]
+    G -- "Rejected" --> D["investigator\norgn role investigator"]
+    D -. "retro / postmortem\n反哺免疫层" .-> AB["🛡️ 新免疫抗体沉淀"]
+    AB -.-> B
+    A --> H["Human Approval / Release"]
+```
+
+内置 4 个跨语言通用岗位（零语言绑定，自动探测仓库的 `pyproject.toml` / `package.json` / `Cargo.toml` / `go.mod` / `Makefile` / `gate.sh`）：
+
+| 通用岗位 | 权力边界 | 说明 |
+| --- | --- | --- |
+| `builder` | `builder` | 在限定边界内编码；**禁止自签完成**，必须交由 `verifier` 独立验收 |
+| `verifier` | `verifier` | 独立运行测试、行为断言与门禁脚本；绝不拿“能编译”当验证通过 |
+| `auditor` | `auditor` | 客观审计安全、隐私、依赖、合规与发布就绪度；外部发布须人工拍板 |
+| `investigator` | `investigator` | 排查根因、先写失败回归测试，并将结论沉淀为 `postmortem`/`retro` 免疫抗体 |
+
+---
+
+## 四、统一 URI 地址空间
+
+| 分枝前缀 | 自动发现源（通用兼容） | URI 示例 |
+| --- | --- | --- |
+| `skill://` | `~/.agents/skills`、`~/.config/magpie/library/skills`、`~/.gemini/config/skills`、`~/.claude/skills`、`~/.codex/skills`、`~/.dsh/skills`、`<repo>/.agents/skills` | `skill://code-review` |
+| `doc://` | `<repo>/docs/`、`Docs/`、`doc/`、`documentation/` 及顶层 `README.md`/`AGENTS.md`/`CLAUDE.md`/`ARCHITECTURE.md`（自动跳过 `archive`/`deprecated`/`legacy`） | `doc://docs/architecture.md#Auth` |
+| `rule://` | `<repo>/AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`<repo>/.agents/rules/*.md`、`~/.gemini/GEMINI.md` | `rule://AGENTS.md` |
+| `mcp://` | `~/.config/magpie/library.json`、`~/.config/mcp-meta/servers.json` | `mcp://github` |
+| `memory://` | `~/.ai-memory/BOOTSTRAP.md` + `ai-memory-hub search` CLI 桥接 | `memory://bootstrap` |
+
+---
+
+## 五、安装与使用
+
+### 1. 安装（Python >= 3.10，零第三方依赖，一站式内置 5 个入口）
+
+一个包内置全部能力，安装后同时提供 `organon`、`orgn` 以及完整兼容的 `mcp-meta`、`skill-meta`、`docs-meta` 入口（含内置 stdio+HTTP MCP 代理转发引擎）：
+
+```bash
+git clone https://github.com/<your-account>/organon.git
+cd organon
+
+python3 -m unittest discover -s tests -v
+pip install -e .
+
+# 一键接入本机多宿主 (Antigravity / Codex / Claude / CodeBuddy)
+orgn hosts --install
+```
+
+### 2. CLI 常用命令（`organon` / 短别名 `orgn`）
+
+```bash
+# L0：查看任意仓库的树干规模与突触数量
+orgn tree --root /path/to/repo
+
+# L1：跨五分支稀疏搜索（支持中英文）
+orgn search "auth token" --root /path/to/repo
+orgn search "architecture" --branch doc --root /path/to/repo
+
+# L2：激活叶子正文 + 强化赫布突触 + 展示关联突触与免疫抗体
+orgn activate "doc://docs/architecture.md#Auth" --root /path/to/repo --session auth-fix
+
+# 显式建立业务突触或免疫抗体
+orgn synapses "doc://docs/api.md" --connect "rule://AGENTS.md" --reason "API contract rule"
+orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --hazard "Token leak in logs" --guard "npm test"
+
+# 社会岗位上岗简报（喂给子 Agent / Headless Runner）
+orgn role --root /path/to/repo
+orgn role builder --root /path/to/repo
+
+# 人体夜间睡眠修剪（清理 14 天以上过期赫布边，保留免疫抗体）
+orgn prune --min-weight 0.15 --max-age-days 14
+```
+
+### 3. 接入任意 MCP 宿主
+
+```bash
+organon serve
+```
+
+在宿主的 `mcp_config.json` 中挂载：
+
+```json
+{
+  "mcpServers": {
+    "organon": {
+      "command": "organon",
+      "args": ["serve"]
+    }
+  }
+}
+```
+
+暴露 6 个轻量元工具：`organon_tree`、`organon_search`、`organon_activate`、`organon_synapses`、`organon_role`、`organon_prune`。
+
+### 4. 自定义项目岗位（`<repo>/.agents/roles.json`）
+
+```json
+{
+  "backend-api": {
+    "title": "Backend API Engineer",
+    "authority": "builder",
+    "separation_of_powers": "Builder writes contract tests; verifier validates schema diff.",
+    "seed_uris": ["rule://AGENTS.md", "doc://docs/api.md"],
+    "reflex_gates": ["pytest", "ruff check ."],
+    "domain_keywords": "API schema auth rate-limit"
+  }
+}
+```
+
+### 5. 环境变量
+
+- `ORGANON_DB`：自定义突触 SQLite 数据库路径（默认 `~/.config/organon/synapses.db`）。
+
+---
+
+## License
+
+MIT

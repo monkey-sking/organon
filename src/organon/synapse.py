@@ -1,0 +1,449 @@
+"""Lateral synapse engine: innate structural links + Hebbian co-activation."""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import re
+import shutil
+import sqlite3
+import tempfile
+import time
+from typing import Dict, Iterable, List, Optional, Set
+
+from .models import LeafNode, SynapseEdge
+from .providers.text_utils import tokenize_query
+
+URI_REF_RE = re.compile(r"\b(?:skill|doc|rule|mcp|memory)://[^\s`\"')>\]]+")
+RULE_PATH_RE = re.compile(r"(?:\.agents/rules/[A-Za-z0-9_.-]+\.md)")
+DOC_PATH_RE = re.compile(r"(?:(?:Docs|docs)/[A-Za-z0-9_.\-/一-龥]+\.md)")
+
+HALF_LIFE_DAYS = 14.0
+COACTIVATION_WINDOW_SEC = 1800.0  # 30 minutes
+MAX_RECENT_WINDOW = 6
+
+CONCEPT_STOPWORDS = {
+    "this", "that", "with", "from", "into", "when", "where", "must", "should",
+    "never", "always", "only", "none", "true", "false", "file", "files", "line",
+    "lines", "mode", "rule", "rules", "skill", "skills", "docs", "test", "tests",
+    "using", "used", "need", "needs", "check", "default", "path", "name", "type",
+    "使用", "禁止", "必须", "默认", "规则", "文档", "模式", "页面", "卡片", "全局",
+}
+
+
+def default_db_path() -> pathlib.Path:
+    env_db = os.environ.get("ORGANON_DB")
+    if env_db:
+        return pathlib.Path(env_db).expanduser().resolve()
+    return pathlib.Path.home() / ".config" / "organon" / "synapses.db"
+
+
+def _decay_factor(last_fired_ts: float, now_ts: float) -> float:
+    if last_fired_ts <= 0:
+        return 1.0
+    age_days = max(0.0, (now_ts - last_fired_ts) / 86400.0)
+    return 0.5 ** (age_days / HALF_LIFE_DAYS)
+
+
+def _salient_concepts(text: str) -> Set[str]:
+    terms, _, _ = tokenize_query(text)
+    out: Set[str] = set()
+    for t in terms:
+        if t in CONCEPT_STOPWORDS:
+            continue
+        is_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in t)
+        if is_cjk:
+            if len(t) >= 2:
+                out.add(t)
+        elif len(t) >= 5:
+            out.add(t)
+    return out
+
+
+def extract_innate_synapses(
+    leaf_uri: str,
+    content: str,
+    known_leaves: Iterable[LeafNode],
+    source_tags: Optional[List[str]] = None,
+) -> List[SynapseEdge]:
+    """Infer structural synapses from explicit URIs, paths, names, concepts, and tags."""
+    if not content and not source_tags:
+        return []
+
+    leaves = list(known_leaves)
+    by_uri: Dict[str, LeafNode] = {lf.uri: lf for lf in leaves}
+    content_lower = content.lower()
+    src_tag_set = {t.lower() for t in (source_tags or []) if t}
+    src_concepts = _salient_concepts(content[:2500])
+
+    edges: Dict[str, SynapseEdge] = {}
+
+    def add_edge(target: str, weight: float, reason: str) -> None:
+        if target == leaf_uri or not target:
+            return
+        prev = edges.get(target)
+        if prev is None or weight > prev.weight:
+            edges[target] = SynapseEdge(
+                source_uri=leaf_uri,
+                target_uri=target,
+                kind="innate",
+                weight=weight,
+                coactivations=0,
+                reason=reason,
+            )
+
+    # 1. Explicit URI references
+    for m in URI_REF_RE.findall(content):
+        cleaned = m.rstrip(".,;:!?")
+        if cleaned in by_uri:
+            add_edge(cleaned, 0.90, "explicit URI reference")
+
+    # 2. Rule and Doc path references
+    for rp in RULE_PATH_RE.findall(content):
+        cand = f"rule://{rp}"
+        if cand in by_uri:
+            add_edge(cand, 0.80, f"mentions {rp}")
+
+    for dp in DOC_PATH_RE.findall(content):
+        for lf in leaves:
+            if lf.branch == "doc" and (lf.uri == f"doc://{dp}" or lf.uri.startswith(f"doc://{dp}#")):
+                add_edge(lf.uri, 0.78, f"mentions {dp}")
+                break
+
+    # 3. Skill / rule / MCP name mentions, shared tags, and concept overlap
+    for lf in leaves:
+        if lf.uri == leaf_uri:
+            continue
+        if lf.branch == "skill":
+            name = lf.uri[len("skill://") :]
+            if len(name) >= 4 and re.search(rf"(?<![a-z0-9_-]){re.escape(name.lower())}(?![a-z0-9_-])", content_lower):
+                add_edge(lf.uri, 0.75, f"mentions skill '{name}'")
+        elif lf.branch == "rule":
+            fname = pathlib.Path(lf.uri[len("rule://") :]).name.lower()
+            if fname and fname in content_lower:
+                add_edge(lf.uri, 0.75, f"mentions rule '{fname}'")
+        elif lf.branch == "mcp":
+            srv = lf.uri[len("mcp://") :]
+            if len(srv) >= 4 and re.search(rf"(?<![a-z0-9_-]){re.escape(srv.lower())}(?![a-z0-9_-])", content_lower):
+                add_edge(lf.uri, 0.72, f"mentions MCP '{srv}'")
+
+        if src_tag_set and lf.tags:
+            overlap = src_tag_set.intersection(t.lower() for t in lf.tags)
+            if overlap:
+                add_edge(lf.uri, 0.55 + 0.05 * min(3, len(overlap)), f"shared tags: {', '.join(sorted(overlap))}")
+
+        if lf.branch in ("rule", "skill") and src_concepts:
+            leaf_concepts = _salient_concepts(f"{lf.title} {lf.summary}")
+            matched = sorted(src_concepts.intersection(leaf_concepts))
+            if len(matched) >= 2:
+                add_edge(lf.uri, 0.68, f"concept match ({', '.join(matched[:3])})")
+
+    return list(edges.values())
+
+
+class SynapseGraph:
+    """Persistent SQLite lateral synapse store with sandbox-safe fallback & decay."""
+
+    def __init__(self, db_path: Optional[pathlib.Path] = None) -> None:
+        self.db_path = pathlib.Path(db_path) if db_path else default_db_path()
+        self.fallback_used = False
+        self._init_schema_with_fallback()
+
+    def _fallback_path(self) -> pathlib.Path:
+        return pathlib.Path(tempfile.gettempdir()) / "organon-synapses.db"
+
+    def _switch_to_fallback(self) -> None:
+        if self.fallback_used:
+            return
+        fb = self._fallback_path()
+        fb.parent.mkdir(parents=True, exist_ok=True)
+        if self.db_path.is_file() and not fb.exists():
+            try:
+                shutil.copy2(self.db_path, fb)
+            except OSError:
+                pass
+        self.db_path = fb
+        self.fallback_used = True
+
+    def _init_schema_with_fallback(self) -> None:
+        try:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._connect() as conn:
+                self._create_tables(conn)
+        except (sqlite3.OperationalError, PermissionError, OSError):
+            self._switch_to_fallback()
+            with self._connect() as conn:
+                self._create_tables(conn)
+
+    def _create_tables(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS synapses (
+                source_uri TEXT NOT NULL,
+                target_uri TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                base_weight REAL NOT NULL,
+                coactivations INTEGER NOT NULL DEFAULT 0,
+                last_fired_ts REAL NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (source_uri, target_uri)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS activations (
+                session_id TEXT NOT NULL,
+                uri TEXT NOT NULL,
+                fired_ts REAL NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_act_session_ts ON activations(session_id, fired_ts DESC)")
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _run_write(self, fn) -> object:
+        try:
+            with self._connect() as conn:
+                return fn(conn)
+        except (sqlite3.OperationalError, PermissionError, OSError):
+            self._switch_to_fallback()
+            with self._connect() as conn:
+                self._create_tables(conn)
+                return fn(conn)
+
+    def count_edges(self) -> int:
+        try:
+            with self._connect() as conn:
+                row = conn.execute("SELECT COUNT(*) AS cnt FROM synapses").fetchone()
+                return int(row["cnt"]) if row else 0
+        except (sqlite3.OperationalError, OSError):
+            return 0
+
+    def connect(
+        self,
+        source_uri: str,
+        target_uri: str,
+        reason: str = "explicit connection",
+        weight: float = 1.0,
+        bidirectional: bool = True,
+        now: Optional[float] = None,
+    ) -> None:
+        if source_uri == target_uri:
+            return
+        ts = float(now if now is not None else time.time())
+        pairs = [(source_uri, target_uri)]
+        if bidirectional:
+            pairs.append((target_uri, source_uri))
+
+        def _op(conn: sqlite3.Connection) -> None:
+            for src, dst in pairs:
+                conn.execute(
+                    """
+                    INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason)
+                    VALUES (?, ?, 'explicit', ?, 0, ?, ?)
+                    ON CONFLICT(source_uri, target_uri) DO UPDATE SET
+                        kind = 'explicit',
+                        base_weight = MAX(synapses.base_weight, excluded.base_weight),
+                        last_fired_ts = excluded.last_fired_ts,
+                        reason = excluded.reason
+                    """,
+                    (src, dst, weight, ts, reason),
+                )
+
+        self._run_write(_op)
+
+    def add_antibody(
+        self,
+        source_uri: str,
+        target_uri: str,
+        hazard: str,
+        guard: str = "",
+        weight: float = 1.25,
+        now: Optional[float] = None,
+    ) -> None:
+        """Persist a long-lived inhibitory immune antibody linking a leaf to a pitfall/guard."""
+        if source_uri == target_uri:
+            return
+        ts = float(now if now is not None else time.time())
+        reason = f"🛡️ {hazard}" + (f" | guard: {guard}" if guard else "")
+
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """
+                INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason)
+                VALUES (?, ?, 'antibody', ?, 0, ?, ?)
+                ON CONFLICT(source_uri, target_uri) DO UPDATE SET
+                    kind = 'antibody',
+                    base_weight = MAX(synapses.base_weight, excluded.base_weight),
+                    last_fired_ts = excluded.last_fired_ts,
+                    reason = excluded.reason
+                """,
+                (source_uri, target_uri, weight, ts, reason),
+            )
+
+        self._run_write(_op)
+
+    def prune(
+        self,
+        min_weight: float = 0.15,
+        max_activation_age_days: float = 14.0,
+        now: Optional[float] = None,
+    ) -> Dict[str, int]:
+        """Sleep consolidation: prune decayed Hebbian edges & stale activation logs."""
+        ts = float(now if now is not None else time.time())
+        act_cutoff = ts - max_activation_age_days * 86400.0
+
+        def _op(conn: sqlite3.Connection) -> Dict[str, int]:
+            cur_act = conn.execute("DELETE FROM activations WHERE fired_ts < ?", (act_cutoff,))
+            pruned_activations = cur_act.rowcount if cur_act.rowcount is not None else 0
+            pruned_synapses = 0
+
+            rows = conn.execute(
+                "SELECT source_uri, target_uri, base_weight, last_fired_ts FROM synapses WHERE kind = 'hebbian'"
+            ).fetchall()
+            for r in rows:
+                decayed = float(r["base_weight"]) * _decay_factor(float(r["last_fired_ts"]), ts)
+                if decayed < min_weight:
+                    conn.execute(
+                        "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
+                        (r["source_uri"], r["target_uri"]),
+                    )
+                    pruned_synapses += 1
+
+            row_rem = conn.execute("SELECT COUNT(*) AS cnt FROM synapses").fetchone()
+            remaining = int(row_rem["cnt"]) if row_rem else 0
+            return {
+                "pruned_synapses": pruned_synapses,
+                "pruned_activations": pruned_activations,
+                "remaining_synapses": remaining,
+            }
+
+        return self._run_write(_op)  # type: ignore[return-value]
+
+    def record_activation(self, session_id: str, uri: str, now: Optional[float] = None) -> List[str]:
+        """Record leaf activation and strengthen bidirectional Hebbian synapses with recent leaves."""
+        ts = float(now if now is not None else time.time())
+        cutoff = ts - COACTIVATION_WINDOW_SEC
+
+        def _op(conn: sqlite3.Connection) -> List[str]:
+            wired: List[str] = []
+            rows = conn.execute(
+                """
+                SELECT uri, MAX(fired_ts) AS last_ts
+                FROM activations
+                WHERE session_id = ? AND fired_ts >= ? AND uri != ?
+                GROUP BY uri
+                ORDER BY last_ts DESC
+                LIMIT ?
+                """,
+                (session_id, cutoff, uri, MAX_RECENT_WINDOW),
+            ).fetchall()
+
+            for r in rows:
+                prev_uri = str(r["uri"])
+                wired.append(prev_uri)
+                for src, dst in ((prev_uri, uri), (uri, prev_uri)):
+                    existing = conn.execute(
+                        "SELECT kind, coactivations, base_weight FROM synapses WHERE source_uri = ? AND target_uri = ?",
+                        (src, dst),
+                    ).fetchone()
+                    if existing:
+                        co = int(existing["coactivations"]) + 1
+                        new_weight = min(2.0, 0.5 + 0.25 * co)
+                        if existing["kind"] == "explicit":
+                            new_weight = max(float(existing["base_weight"]), new_weight)
+                        kind = str(existing["kind"])
+                        reason = f"co-activated {co}x in session" if kind == "hebbian" else str(existing["kind"])
+                        conn.execute(
+                            """
+                            UPDATE synapses
+                            SET coactivations = ?, base_weight = ?, last_fired_ts = ?,
+                                reason = CASE WHEN kind = 'hebbian' THEN ? ELSE reason END
+                            WHERE source_uri = ? AND target_uri = ?
+                            """,
+                            (co, new_weight, ts, reason, src, dst),
+                        )
+                    else:
+                        co = 1
+                        new_weight = min(2.0, 0.5 + 0.25 * co)
+                        conn.execute(
+                            """
+                            INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason)
+                            VALUES (?, ?, 'hebbian', ?, ?, ?, ?)
+                            """,
+                            (src, dst, new_weight, co, ts, "co-activated 1x in session"),
+                        )
+
+            conn.execute(
+                "INSERT INTO activations (session_id, uri, fired_ts) VALUES (?, ?, ?)",
+                (session_id, uri, ts),
+            )
+            return wired
+
+        return self._run_write(_op)  # type: ignore[return-value]
+
+    def stored_edges_for(self, uri: str, now: Optional[float] = None) -> List[SynapseEdge]:
+        ts = float(now if now is not None else time.time())
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason FROM synapses WHERE source_uri = ?",
+                    (uri,),
+                ).fetchall()
+        except (sqlite3.OperationalError, OSError):
+            return []
+        out: List[SynapseEdge] = []
+        for r in rows:
+            kind = str(r["kind"])
+            decay = 1.0 if kind in ("antibody", "explicit") else _decay_factor(float(r["last_fired_ts"]), ts)
+            decayed = float(r["base_weight"]) * decay
+            out.append(
+                SynapseEdge(
+                    source_uri=str(r["source_uri"]),
+                    target_uri=str(r["target_uri"]),
+                    kind=kind,
+                    weight=round(decayed, 3),
+                    coactivations=int(r["coactivations"]),
+                    reason=str(r["reason"]),
+                )
+            )
+        out.sort(key=lambda e: e.weight, reverse=True)
+        return out
+
+    def spread(
+        self,
+        uri: str,
+        content: str = "",
+        known_leaves: Optional[Iterable[LeafNode]] = None,
+        source_tags: Optional[List[str]] = None,
+        top_k: int = 5,
+        now: Optional[float] = None,
+    ) -> List[SynapseEdge]:
+        """Combine decayed persisted synapses + innate structural synapses and return top-K."""
+        combined: Dict[str, SynapseEdge] = {}
+
+        for edge in self.stored_edges_for(uri, now=now):
+            combined[edge.target_uri] = edge
+
+        if known_leaves is not None:
+            for innate in extract_innate_synapses(uri, content, known_leaves, source_tags=source_tags):
+                prev = combined.get(innate.target_uri)
+                if prev is None:
+                    combined[innate.target_uri] = innate
+                else:
+                    combined[innate.target_uri] = SynapseEdge(
+                        source_uri=uri,
+                        target_uri=innate.target_uri,
+                        kind=f"{prev.kind}+innate",
+                        weight=round(prev.weight + innate.weight, 3),
+                        coactivations=prev.coactivations,
+                        reason=f"{prev.reason}; {innate.reason}".strip("; "),
+                    )
+
+        ranked = sorted(combined.values(), key=lambda e: e.weight, reverse=True)
+        return ranked[:top_k]

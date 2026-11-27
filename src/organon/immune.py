@@ -1,0 +1,195 @@
+"""Human-body immune layer: extract protective antibodies from retros/postmortems."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+from typing import List, Optional, Tuple
+
+from .models import SynapseEdge
+from .providers.text_utils import score_text, tokenize_query
+
+DOC_ROOT_NAMES = ("Docs", "docs", "doc", "documentation")
+EXCLUDED_DIRS = {"Archive", "archive", "archives", "deprecated", "legacy", "old", "05-归档", ".git", "node_modules", ".build"}
+RETRO_FILE_RE = re.compile(r"^(?:retro|postmortem|incident|pitfall).*\.(?:md|markdown)$", re.IGNORECASE)
+GUARD_RE = re.compile(
+    r"(?:[A-Za-z0-9_.\-/]*(?:scripts|Scripts|bin|tools)/[A-Za-z0-9_.\-/]+\.(?:py|sh|js|ts|rb)|"
+    r"(?:check|verify|gate|lint|test)-[A-Za-z0-9_.-]+\.(?:py|sh|js|ts))"
+)
+SOURCE_FILE_RE = re.compile(
+    r"\b([A-Za-z0-9_+.-]+)\.(?:py|ts|tsx|js|rs|go|swift|sh|rb|java|kt|c|cpp)\b"
+)
+MARKER_KEYWORDS = (
+    "真实根因",
+    "用户看到的现象",
+    "被哪一层挡住",
+    "新增机制",
+    "root cause",
+    "symptom",
+    "impact",
+    "prevention",
+    "guard",
+    "mechanism",
+    "fix",
+)
+
+
+def _extract_retro_summary(text: str, fallback_title: str) -> Tuple[str, List[str], str]:
+    lines = text.splitlines()
+    title = fallback_title
+    for ln in lines[:20]:
+        s = ln.strip()
+        if s.startswith("## ") or s.startswith("# "):
+            cand = s.lstrip("#").strip()
+            if cand and cand not in ("复盘回填", "Postmortem", "Incident Report"):
+                title = cand
+                break
+
+    guards: List[str] = []
+    for g in GUARD_RE.findall(text):
+        if g not in guards:
+            guards.append(g)
+
+    hazard = ""
+    capture_next = False
+    for ln in lines:
+        s = ln.strip()
+        s_lower = s.lower()
+        if any(mk in s_lower for mk in MARKER_KEYWORDS):
+            cleaned = re.sub(r"^[-*]\s*(?:\*\*[^*]+\*\*|[A-Za-z ]+)\s*[：:]?\s*", "", s).strip()
+            if cleaned and len(cleaned) > 10:
+                hazard = cleaned
+                break
+            capture_next = True
+            continue
+        if capture_next and s and not s.startswith("#"):
+            hazard = re.sub(r"^[-*\d.\s]+", "", s).strip()
+            break
+
+    if not hazard:
+        for ln in lines:
+            s = ln.strip()
+            if s.startswith("- ") and len(s) > 10:
+                hazard = s[2:].strip()
+                break
+
+    return title[:80], guards[:3], hazard[:140]
+
+
+def _scan_declarative_antibodies(root: pathlib.Path, query_text: str) -> List[Tuple[int, SynapseEdge]]:
+    ab_file = root / ".agents" / "antibodies.json"
+    if not ab_file.is_file():
+        return []
+    try:
+        items = json.loads(ab_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(items, list):
+        return []
+
+    terms, cjk_chars, phrase = tokenize_query(query_text)
+    out: List[Tuple[int, SynapseEdge]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        target = str(item.get("target") or item.get("uri") or "")
+        hazard = str(item.get("hazard") or "")
+        guard = str(item.get("guard") or "declarative-antibody")
+        keywords = str(item.get("keywords") or "")
+        if not target or not hazard:
+            continue
+        s = score_text(terms, cjk_chars, phrase, f"{target} {keywords}", f"{hazard} {guard}")
+        if s >= 25:
+            out.append(
+                (
+                    s + 20,
+                    SynapseEdge(
+                        source_uri="immune://declarative",
+                        target_uri=target,
+                        kind="antibody",
+                        weight=round(min(1.9, 1.15 + s / 250.0), 3),
+                        coactivations=0,
+                        reason=f"🛡️ {hazard[:90]} | guard: {guard}",
+                    ),
+                )
+            )
+    return out
+
+
+def scan_retro_antibodies(
+    root: Optional[pathlib.Path],
+    query_text: str,
+    limit: int = 4,
+) -> List[SynapseEdge]:
+    """Scan active retro/postmortem/incident docs + .agents/antibodies.json."""
+    if root is None:
+        return []
+    root_resolved = root.resolve()
+    terms, cjk_chars, phrase = tokenize_query(query_text)
+    if not terms and not cjk_chars:
+        return []
+
+    query_files = {m.lower() for m in SOURCE_FILE_RE.findall(query_text)}
+    scored: List[Tuple[int, SynapseEdge]] = _scan_declarative_antibodies(root_resolved, query_text)
+
+    seen_inodes: set[tuple[int, int]] = set()
+    wanted_dirs = {n.lower() for n in DOC_ROOT_NAMES}
+    try:
+        doc_dirs = sorted(
+            (p for p in root_resolved.iterdir() if p.is_dir() and p.name.lower() in wanted_dirs),
+            key=lambda p: p.name,
+        )
+    except OSError:
+        doc_dirs = []
+
+    for docs_dir in doc_dirs:
+        for dirpath, dirnames, filenames in os.walk(docs_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
+            for fn in sorted(filenames):
+                if not RETRO_FILE_RE.match(fn):
+                    continue
+                fp = pathlib.Path(dirpath) / fn
+                try:
+                    st = fp.stat()
+                except OSError:
+                    continue
+                key = (st.st_dev, st.st_ino)
+                if key in seen_inodes:
+                    continue
+                seen_inodes.add(key)
+                try:
+                    text = fp.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+
+                rel_path = fp.relative_to(root_resolved).as_posix()
+                title, guards, hazard = _extract_retro_summary(text, fp.stem)
+                s = score_text(terms, cjk_chars, phrase, f"{rel_path} {title}", text[:3500])
+
+                retro_files = {m.lower() for m in SOURCE_FILE_RE.findall(text)}
+                overlap_files = query_files.intersection(retro_files)
+                if overlap_files:
+                    s += 45 * len(overlap_files)
+
+                if s < 35:
+                    continue
+
+                guard_label = ", ".join(guards) if guards else "retro-backfill"
+                reason = f"🛡️ {title} | guard: {guard_label}"
+                if hazard:
+                    reason = f"{reason} | {hazard[:90]}"
+
+                edge = SynapseEdge(
+                    source_uri="immune://retro",
+                    target_uri=f"doc://{rel_path}",
+                    kind="antibody",
+                    weight=round(min(1.8, 1.0 + s / 250.0), 3),
+                    coactivations=0,
+                    reason=reason,
+                )
+                scored.append((s, edge))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [edge for _, edge in scored[:limit]]

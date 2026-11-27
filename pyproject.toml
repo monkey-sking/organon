@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "organon"
+version = "0.2.0"
+description = "Organ (Brain & Immune) + Organism (Reflex & Sleep) + Organization (Roles & Separation of Powers) context engine with built-in mcp-meta, skill-meta, and docs-meta."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+organon = "organon.cli:main"
+orgn = "organon.cli:main"
+mcp-meta = "organon.mcp_proxy.__main__:main"
+skill-meta = "organon.compat:skill_meta_main"
+docs-meta = "organon.compat:docs_meta_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
