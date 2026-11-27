@@ -327,6 +327,97 @@ class OrganonTestCase(unittest.TestCase):
         self.assertIn("doc://Docs/Process/retro-no-guard.md", report)
         self.assertIn("coactivations=2", report)
 
+    def test_multi_host_rules_skills_mcp_redaction_and_native_memories(self) -> None:
+        with tempfile.TemporaryDirectory() as td_repo, tempfile.TemporaryDirectory() as td_home:
+            repo = pathlib.Path(td_repo)
+            home = pathlib.Path(td_home)
+
+            # Repo rules across Claude, Cursor, Copilot
+            (repo / "CLAUDE.md").write_text("# Claude Repo Guide\nUse strict types.\n", encoding="utf-8")
+            (repo / ".cursor" / "rules").mkdir(parents=True)
+            (repo / ".cursor" / "rules" / "frontend.mdc").write_text(
+                "---\ndescription: Cursor frontend rule\nglobs: \"**/*.tsx\"\n---\nAvoid inline styles.\n",
+                encoding="utf-8",
+            )
+            (repo / ".github").mkdir(parents=True)
+            (repo / ".github" / "copilot-instructions.md").write_text("# Copilot\nCheck nullability.\n", encoding="utf-8")
+
+            # Global rules across Claude, Codex, CodeBuddy
+            (home / ".claude").mkdir(parents=True)
+            (home / ".claude" / "CLAUDE.md").write_text("# Global Claude\nPrefer concise diffs.\n", encoding="utf-8")
+            (home / ".codex").mkdir(parents=True)
+            (home / ".codex" / "AGENTS.md").write_text("# Global Codex\nRun tests first.\n", encoding="utf-8")
+            (home / ".codebuddy").mkdir(parents=True)
+            (home / ".codebuddy" / "CODEBUDDY.md").write_text("# Global CodeBuddy\nNo hardcoded paths.\n", encoding="utf-8")
+
+            # Skills across Cursor, Repo .claude, and Gemini plugin skills
+            for sd, name, desc in (
+                (repo / ".claude" / "skills", "repo-lint", "Repo local Claude lint skill"),
+                (home / ".cursor" / "skills", "cursor-qa", "Cursor browser QA skill"),
+                (home / ".gemini" / "config" / "plugins" / "demo-plug" / "skills", "plug-helper", "Plugin bundled skill"),
+            ):
+                (sd / name).mkdir(parents=True)
+                (sd / name / "SKILL.md").write_text(
+                    f"---\nname: {name}\ndescription: {desc}\n---\n# {name}\n",
+                    encoding="utf-8",
+                )
+
+            # Host MCP config with secrets that must be redacted
+            (home / ".cursor" / "mcp.json").write_text(
+                '{"mcpServers": {"linear-private": {"command": "npx", "args": ["--api-key=sk-super-secret-123"], "env": {"LINEAR_API_KEY": "lin_secret_xyz"}}}}',
+                encoding="utf-8",
+            )
+
+            # Native AI memory markdown + AMH BOOTSTRAP correction
+            (home / ".claude" / "projects" / "my-app" / "memory").mkdir(parents=True)
+            (home / ".claude" / "projects" / "my-app" / "memory" / "MEMORY.md").write_text(
+                "# Claude Project Memory\nRemember that auth uses PKCE flow.\n",
+                encoding="utf-8",
+            )
+            (home / ".workbuddy" / "memory").mkdir(parents=True)
+            (home / ".workbuddy" / "memory" / "wb_note.md").write_text(
+                "# WorkBuddy Note\nPrefer user-facing plain copy.\n",
+                encoding="utf-8",
+            )
+            (home / ".ai-memory").mkdir(parents=True)
+            (home / ".ai-memory" / "BOOTSTRAP.md").write_text(
+                "# AI Memory Hub Bootstrap\n- [codex/correction score=95 project=demo] Never bypass migration lock.\n",
+                encoding="utf-8",
+            )
+
+            t = OrganonTree(db_path=repo / "syn.db", home=home)
+            all_uris = {lf.uri for lf in t.all_known_leaves(repo)}
+
+            # Rules verified
+            self.assertIn("rule://CLAUDE.md", all_uris)
+            self.assertIn("rule://.cursor/rules/frontend.mdc", all_uris)
+            self.assertIn("rule://.github/copilot-instructions.md", all_uris)
+            self.assertIn("rule://global/CLAUDE.md", all_uris)
+            self.assertIn("rule://global/codex/AGENTS.md", all_uris)
+            self.assertIn("rule://global/CODEBUDDY.md", all_uris)
+
+            # Skills verified
+            self.assertIn("skill://repo-lint", all_uris)
+            self.assertIn("skill://cursor-qa", all_uris)
+            self.assertIn("skill://plug-helper", all_uris)
+
+            # MCP discovered & secrets redacted
+            self.assertIn("mcp://linear-private", all_uris)
+            _, mcp_payload, _ = t.activate("mcp://linear-private", root=repo, record_hebbian=False)
+            self.assertIn("***REDACTED***", mcp_payload)
+            self.assertNotIn("sk-super-secret-123", mcp_payload)
+            self.assertNotIn("lin_secret_xyz", mcp_payload)
+            self.assertEqual(t.search("lin_secret_xyz", branch="mcp", root=repo), [])
+
+            # Native AI memories + AMH correction distillation verified
+            self.assertIn("memory://host/claude/my-app/MEMORY.md", all_uris)
+            self.assertIn("memory://host/workbuddy/wb_note.md", all_uris)
+            mem_hits = [n.uri for _, n in t.search("PKCE flow", branch="memory", root=repo)]
+            self.assertIn("memory://host/claude/my-app/MEMORY.md", mem_hits)
+
+            distill_txt = render_distill_report(t, root=repo)
+            self.assertIn("Never bypass migration lock", distill_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -151,13 +151,13 @@ flowchart LR
 
 ## 四、统一 URI 地址空间
 
-| 分枝前缀 | 自动发现源（通用兼容） | URI 示例 |
+| 分枝前缀 | 自动发现源（跨 AI 宿主通用兼容） | URI 示例 |
 | --- | --- | --- |
-| `skill://` | `~/.agents/skills`、`~/.config/magpie/library/skills`、`~/.gemini/config/skills`、`~/.claude/skills`、`~/.codex/skills`、`~/.dsh/skills`、`<repo>/.agents/skills` | `skill://code-review` |
-| `doc://` | `<repo>/docs/`、`Docs/`、`doc/`、`documentation/` 及顶层 `README*.md`/`AGENTS.md`/`CLAUDE.md`/`ARCHITECTURE.md`（自动跳过 `archive`/`deprecated`/`legacy`） | `doc://docs/architecture.md#Auth` |
-| `rule://` | `<repo>/AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`<repo>/.agents/rules/*.md`、`~/.gemini/GEMINI.md` | `rule://AGENTS.md` |
-| `mcp://` | `~/.config/magpie/library.json`、`~/.config/mcp-meta/servers.json` | `mcp://github` |
-| `memory://` | `~/.ai-memory/BOOTSTRAP.md` + `ai-memory-hub search` CLI 桥接 | `memory://bootstrap` |
+| `skill://` | `<repo>/.{agents,claude,cursor,codex,gemini}/skills`、`~/.config/magpie/library/skills`、`~/.agents/skills`、`~/.gemini/config/{skills,plugins/*/skills}`、`~/.claude/{skills,plugins/*/skills}`、`~/.codex/skills`、`~/.cursor/skills`、`~/.codebuddy/skills`、`~/.workbuddy/skills`、`~/.config/opencode/skills`、`~/.dsh/skills` | `skill://code-review` |
+| `doc://` | `<repo>/docs/`、`Docs/`、`doc/`、`documentation/` 及顶层 `README*.md`/`AGENTS.md`/`CLAUDE.md`/`GEMINI.md`/`CODEBUDDY.md`/`CURSOR.md`/`ARCHITECTURE.md`（自动跳过 `archive`/`deprecated`/`legacy`） | `doc://docs/architecture.md#Auth` |
+| `rule://` | `<repo>/{AGENTS,CLAUDE,GEMINI,CODEBUDDY,CURSOR}.md`、`.cursorrules`、`.windsurfrules`、`.clinerules`、`.github/copilot-instructions.md`、`<repo>/.{agents,claude,cursor,windsurf,roo}/rules/*.{md,mdc}`，以及全局 `~/.gemini/GEMINI.md`、`~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.codebuddy/CODEBUDDY.md`、`~/.dsh/AGENTS.md`、`~/.config/opencode/AGENTS.md` | `rule://.cursor/rules/ui.mdc` |
+| `mcp://` | `<repo>/.mcp.json`、`~/.config/magpie/library.json`、`~/.config/mcp-meta/servers.json`，以及 Antigravity、Cursor、Claude、CodeBuddy、WorkBuddy、OpenCode 独立 MCP 配置（自动脱敏 `env`/密钥） | `mcp://github` |
+| `memory://` | `~/.ai-memory/BOOTSTRAP.md`、`ai-memory-hub search`（`memory://search/<q>`）、跨 AI 历史对话召回 `ai-memory-hub capture recall`（`memory://recall/<q>`），以及各宿主原生记忆文件（`~/.claude/projects/*/memory/*.md`、`~/.workbuddy/memory/*.md`、`~/.cursor/memories/*.md`、Antigravity `knowledge/**/*.md`） | `memory://recall/auth` |
 
 ---
 

@@ -24,14 +24,16 @@ class OrganonTree:
         self,
         db_path: Optional[pathlib.Path] = None,
         skill_dirs: Optional[List[pathlib.Path]] = None,
+        home: Optional[pathlib.Path] = None,
     ) -> None:
+        self.home = home
         self.synapses = SynapseGraph(db_path=db_path)
         self.providers: Dict[str, object] = {
-            "skill": SkillProvider(skill_dirs=skill_dirs),
+            "skill": SkillProvider(skill_dirs=skill_dirs, home=home),
             "doc": DocsProvider(),
-            "rule": RulesProvider(),
-            "mcp": McpProvider(),
-            "memory": MemoryProvider(),
+            "rule": RulesProvider(home=home),
+            "mcp": McpProvider(home=home),
+            "memory": MemoryProvider(home=home),
         }
 
     @staticmethod

@@ -44,6 +44,8 @@ def default_host_targets(home: Optional[pathlib.Path] = None) -> List[HostTarget
         HostTarget("codex", h / ".codex" / "AGENTS.md"),
         HostTarget("claude", h / ".claude" / "CLAUDE.md"),
         HostTarget("codebuddy", h / ".codebuddy" / "CODEBUDDY.md"),
+        HostTarget("dsh", h / ".dsh" / "AGENTS.md"),
+        HostTarget("opencode", h / ".config" / "opencode" / "AGENTS.md"),
         HostTarget("codex-app", h / ".ai-memory" / "tools" / "codex-app-shared-memory.md"),
     ]
 

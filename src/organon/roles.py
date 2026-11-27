@@ -94,12 +94,19 @@ def _auto_detect_seeds(tree: OrganonTree, root: pathlib.Path, authority: str) ->
     by_uri = {lf.uri: lf for lf in known}
     seeds: List[str] = []
 
-    for rule_uri in ("rule://AGENTS.md", "rule://CLAUDE.md", "rule://GEMINI.md"):
+    for rule_uri in (
+        "rule://AGENTS.md",
+        "rule://CLAUDE.md",
+        "rule://GEMINI.md",
+        "rule://CODEBUDDY.md",
+        "rule://.cursorrules",
+        "rule://.github/copilot-instructions.md",
+    ):
         if rule_uri in by_uri:
             seeds.append(rule_uri)
 
     for lf in known:
-        if lf.branch == "rule" and lf.uri.startswith("rule://.agents/rules/") and lf.uri not in seeds:
+        if lf.branch == "rule" and not lf.uri.startswith("rule://global/") and lf.uri not in seeds:
             if len(seeds) < 4:
                 seeds.append(lf.uri)
 

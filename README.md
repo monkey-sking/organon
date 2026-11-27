@@ -153,11 +153,11 @@ Organon ships 4 language-agnostic built-in roles (auto-detecting `pyproject.toml
 
 | Branch Prefix | Auto-Discovered Sources | Example URI |
 | --- | --- | --- |
-| `skill://` | `~/.agents/skills`, `~/.config/magpie/library/skills`, `~/.gemini/config/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.dsh/skills`, `<repo>/.agents/skills` | `skill://code-review` |
-| `doc://` | `<repo>/docs/`, `Docs/`, `doc/`, `documentation/` plus top-level `README*.md`, `AGENTS.md`, `CLAUDE.md`, `ARCHITECTURE.md` (auto-skips `archive` / `deprecated` / `legacy`) | `doc://docs/architecture.md#Auth` |
-| `rule://` | `<repo>/AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `<repo>/.agents/rules/*.md`, `~/.gemini/GEMINI.md` | `rule://AGENTS.md` |
-| `mcp://` | `~/.config/magpie/library.json`, `~/.config/mcp-meta/servers.json` | `mcp://github` |
-| `memory://` | `~/.ai-memory/BOOTSTRAP.md` + `ai-memory-hub search` CLI bridge | `memory://bootstrap` |
+| `skill://` | `<repo>/.{agents,claude,cursor,codex,gemini}/skills`, `~/.config/magpie/library/skills`, `~/.agents/skills`, `~/.gemini/config/{skills,plugins/*/skills}`, `~/.claude/{skills,plugins/*/skills}`, `~/.codex/skills`, `~/.cursor/skills`, `~/.codebuddy/skills`, `~/.workbuddy/skills`, `~/.config/opencode/skills`, `~/.dsh/skills` | `skill://code-review` |
+| `doc://` | `<repo>/docs/`, `Docs/`, `doc/`, `documentation/` plus top-level `README*.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODEBUDDY.md`, `CURSOR.md`, `ARCHITECTURE.md` (auto-skips `archive` / `deprecated` / `legacy`) | `doc://docs/architecture.md#Auth` |
+| `rule://` | `<repo>/{AGENTS,CLAUDE,GEMINI,CODEBUDDY,CURSOR}.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`, `<repo>/.{agents,claude,cursor,windsurf,roo}/rules/*.{md,mdc}`, plus global `~/.gemini/GEMINI.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.codebuddy/CODEBUDDY.md`, `~/.dsh/AGENTS.md`, `~/.config/opencode/AGENTS.md` | `rule://.cursor/rules/ui.mdc` |
+| `mcp://` | `<repo>/.mcp.json`, `~/.config/magpie/library.json`, `~/.config/mcp-meta/servers.json`, plus standalone host MCP configs in Antigravity, Cursor, Claude, CodeBuddy, WorkBuddy, and OpenCode (auto-redacts secrets/tokens) | `mcp://github` |
+| `memory://` | `~/.ai-memory/BOOTSTRAP.md`, `ai-memory-hub search` (`memory://search/<q>`), cross-AI conversation turn recall via `ai-memory-hub capture recall` (`memory://recall/<q>`), plus native host memory notes (`~/.claude/projects/*/memory/*.md`, `~/.workbuddy/memory/*.md`, `~/.cursor/memories/*.md`, Antigravity `knowledge/**/*.md`) | `memory://recall/auth` |
 
 ---
 

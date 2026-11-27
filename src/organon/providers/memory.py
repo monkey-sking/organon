@@ -1,51 +1,113 @@
-"""Memory branch provider (thin adapter over ai-memory-hub BOOTSTRAP.md & search)."""
+"""Memory branch provider: bridges AMH (BOOTSTRAP, search, capture recall) & native AI memory notes."""
 
 from __future__ import annotations
 
 import pathlib
 import shutil
 import subprocess
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..models import LeafNode
 from .text_utils import score_text, tokenize_query
+
+MAX_MEMORY_LINES = 200
 
 
 class MemoryProvider:
     branch = "memory"
 
+    def __init__(self, home: Optional[pathlib.Path] = None) -> None:
+        self.home = home
+
+    def _home(self) -> pathlib.Path:
+        return self.home or pathlib.Path.home()
+
     def _bootstrap_path(self) -> pathlib.Path:
-        return pathlib.Path.home() / ".ai-memory" / "BOOTSTRAP.md"
+        return self._home() / ".ai-memory" / "BOOTSTRAP.md"
+
+    def _discover_host_memory_files(self) -> Dict[str, Tuple[LeafNode, pathlib.Path]]:
+        """Discover standalone Markdown memory/knowledge files written by local AI hosts."""
+        h = self._home()
+        items: Dict[str, Tuple[LeafNode, pathlib.Path]] = {}
+        candidates: List[Tuple[str, pathlib.Path]] = []
+
+        claude_projects = h / ".claude" / "projects"
+        if claude_projects.is_dir():
+            for fp in sorted(claude_projects.glob("*/memory/*.md")):
+                if fp.is_file():
+                    proj_slug = fp.parent.parent.name
+                    candidates.append((f"host/claude/{proj_slug}/{fp.name}", fp))
+
+        host_mem_dirs = (
+            ("workbuddy", h / ".workbuddy" / "memory"),
+            ("cursor", h / ".cursor" / "memories"),
+            ("codebuddy", h / ".codebuddy" / "memory"),
+        )
+        for host_name, mdir in host_mem_dirs:
+            if mdir.is_dir():
+                for fp in sorted(mdir.glob("*.md")):
+                    if fp.is_file():
+                        candidates.append((f"host/{host_name}/{fp.name}", fp))
+
+        agy_knowledge = h / ".gemini" / "antigravity" / "knowledge"
+        if agy_knowledge.is_dir():
+            for fp in sorted(agy_knowledge.rglob("*.md")):
+                if fp.is_file():
+                    rel = fp.relative_to(agy_knowledge).as_posix()
+                    candidates.append((f"host/antigravity/{rel}", fp))
+
+        for key, fp in candidates:
+            if key in items:
+                continue
+            try:
+                lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            preview = " ".join(ln.strip() for ln in lines[:8] if ln.strip())[:180]
+            node = LeafNode(
+                uri=f"memory://{key}",
+                branch=self.branch,
+                title=key,
+                summary=preview or fp.name,
+                path=str(fp),
+                start_line=1,
+                end_line=max(1, len(lines)),
+            )
+            items[key] = (node, fp)
+        return items
 
     def list_leaves(self, root: Optional[pathlib.Path] = None) -> List[LeafNode]:
+        leaves: List[LeafNode] = []
         bp = self._bootstrap_path()
-        if not bp.is_file():
-            return []
-        leaves = [
-            LeafNode(
-                uri="memory://bootstrap",
-                branch=self.branch,
-                title="AI Memory Hub Bootstrap",
-                summary="Compact startup essentials (~5 KB)",
-                path=str(bp),
+        if bp.is_file():
+            leaves.append(
+                LeafNode(
+                    uri="memory://bootstrap",
+                    branch=self.branch,
+                    title="AI Memory Hub Bootstrap",
+                    summary="Compact cross-AI startup essentials (~5 KB)",
+                    path=str(bp),
+                )
             )
-        ]
-        try:
-            for idx, line in enumerate(bp.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-                if line.startswith("- ["):
-                    leaves.append(
-                        LeafNode(
-                            uri=f"memory://bootstrap#L{idx}",
-                            branch=self.branch,
-                            title=line[:72],
-                            summary=line[:180],
-                            path=str(bp),
-                            start_line=idx,
-                            end_line=idx,
+            try:
+                for idx, line in enumerate(bp.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                    if line.startswith("- ["):
+                        leaves.append(
+                            LeafNode(
+                                uri=f"memory://bootstrap#L{idx}",
+                                branch=self.branch,
+                                title=line[:72],
+                                summary=line[:180],
+                                path=str(bp),
+                                start_line=idx,
+                                end_line=idx,
+                            )
                         )
-                    )
-        except OSError:
-            pass
+            except OSError:
+                pass
+
+        for node, _ in self._discover_host_memory_files().values():
+            leaves.append(node)
         return leaves
 
     def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
@@ -53,7 +115,11 @@ class MemoryProvider:
         scored: List[Tuple[int, LeafNode]] = []
         bp = self._bootstrap_path()
         if bp.is_file():
-            for idx, line in enumerate(bp.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            try:
+                bp_lines = bp.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                bp_lines = []
+            for idx, line in enumerate(bp_lines, start=1):
                 if not line.strip():
                     continue
                 s = score_text(terms, cjk_chars, phrase, "bootstrap", line)
@@ -73,15 +139,36 @@ class MemoryProvider:
                         )
                     )
 
-        if shutil.which("ai-memory-hub") and query.strip():
+        for node, fp in self._discover_host_memory_files().values():
+            try:
+                body = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            s = score_text(terms, cjk_chars, phrase, node.title, body)
+            if s > 0:
+                scored.append((s, node))
+
+        q_clean = query.strip()
+        if shutil.which("ai-memory-hub") and q_clean:
             scored.append(
                 (
                     15,
                     LeafNode(
-                        uri=f"memory://search/{query.strip()}",
+                        uri=f"memory://search/{q_clean}",
                         branch=self.branch,
-                        title=f"AMH Search: {query.strip()}",
-                        summary=f"Run `ai-memory-hub search {query.strip()}` on demand",
+                        title=f"AMH Ledger Search: {q_clean}",
+                        summary=f"Run `ai-memory-hub search {q_clean}` across shared AI memories",
+                    ),
+                )
+            )
+            scored.append(
+                (
+                    14,
+                    LeafNode(
+                        uri=f"memory://recall/{q_clean}",
+                        branch=self.branch,
+                        title=f"AMH Cross-AI Turn Recall: {q_clean}",
+                        summary=f"Run `ai-memory-hub capture recall {q_clean}` across captured AI conversations",
                     ),
                 )
             )
@@ -110,6 +197,18 @@ class MemoryProvider:
                 return node, f"# AI Memory Bootstrap L{ln}\n\n{lines[ln - 1]}"
             return None
 
+        if target.startswith("host/"):
+            host_items = self._discover_host_memory_files()
+            pair = host_items.get(target)
+            if not pair:
+                return None
+            node, fp = pair
+            lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+            clipped = "\n".join(lines[:MAX_MEMORY_LINES])
+            if len(lines) > MAX_MEMORY_LINES:
+                clipped += f"\n\n... [truncated after {MAX_MEMORY_LINES} lines]"
+            return node, f"# Host AI Memory: {node.title}\nPath: {fp}\n\n{clipped}"
+
         if target.startswith("search/"):
             q = target[len("search/") :]
             if not shutil.which("ai-memory-hub"):
@@ -123,5 +222,19 @@ class MemoryProvider:
             out = (proc.stdout or proc.stderr or "").strip()
             node = LeafNode(uri=f"memory://{target}", branch=self.branch, title=f"AMH Search: {q}", summary=q)
             return node, f"# AMH Search: {q}\n\n{out}"
+
+        if target.startswith("recall/"):
+            q = target[len("recall/") :]
+            if not shutil.which("ai-memory-hub"):
+                return None
+            proc = subprocess.run(
+                ["ai-memory-hub", "capture", "recall", q, "--limit", "6"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            out = (proc.stdout or proc.stderr or "").strip()
+            node = LeafNode(uri=f"memory://{target}", branch=self.branch, title=f"AMH Cross-AI Recall: {q}", summary=q)
+            return node, f"# AMH Cross-AI Conversation Recall: {q}\n\n{out}"
 
         return None

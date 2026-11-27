@@ -1,4 +1,4 @@
-"""Skill branch provider (skill://<name>)."""
+"""Skill branch provider (skill://<name>) across repo and multi-host AI directories."""
 
 from __future__ import annotations
 
@@ -9,19 +9,52 @@ from ..models import LeafNode
 from .text_utils import parse_frontmatter, score_text, tokenize_query
 
 
-def default_skill_dirs(root: Optional[pathlib.Path] = None) -> List[pathlib.Path]:
-    home = pathlib.Path.home()
+def _plugin_skill_dirs(plugins_root: pathlib.Path) -> List[pathlib.Path]:
+    if not plugins_root.is_dir():
+        return []
+    found: List[pathlib.Path] = []
+    try:
+        entries = sorted(plugins_root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+    for entry in entries:
+        sd = entry / "skills"
+        if sd.is_dir():
+            found.append(sd)
+    return found
+
+
+def default_skill_dirs(
+    root: Optional[pathlib.Path] = None,
+    home: Optional[pathlib.Path] = None,
+) -> List[pathlib.Path]:
+    h = home or pathlib.Path.home()
     dirs: List[pathlib.Path] = []
     if root is not None:
-        dirs.append(root / ".agents" / "skills")
+        for rel in (
+            ".agents/skills",
+            ".claude/skills",
+            ".cursor/skills",
+            ".codex/skills",
+            ".gemini/skills",
+        ):
+            dirs.append(root / rel)
+
     dirs.extend(
         [
-            home / ".config" / "magpie" / "library" / "skills",
-            home / ".agents" / "skills",
-            home / ".gemini" / "config" / "skills",
-            home / ".claude" / "skills",
-            home / ".codex" / "skills",
-            home / ".dsh" / "skills",
+            h / ".config" / "magpie" / "library" / "skills",
+            h / ".agents" / "skills",
+            h / ".gemini" / "config" / "skills",
+            *_plugin_skill_dirs(h / ".gemini" / "config" / "plugins"),
+            h / ".gemini" / "antigravity" / "builtin" / "skills",
+            h / ".claude" / "skills",
+            *_plugin_skill_dirs(h / ".claude" / "plugins"),
+            h / ".codex" / "skills",
+            h / ".cursor" / "skills",
+            h / ".codebuddy" / "skills",
+            h / ".workbuddy" / "skills",
+            h / ".config" / "opencode" / "skills",
+            h / ".dsh" / "skills",
         ]
     )
     return dirs
@@ -30,13 +63,18 @@ def default_skill_dirs(root: Optional[pathlib.Path] = None) -> List[pathlib.Path
 class SkillProvider:
     branch = "skill"
 
-    def __init__(self, skill_dirs: Optional[List[pathlib.Path]] = None) -> None:
+    def __init__(
+        self,
+        skill_dirs: Optional[List[pathlib.Path]] = None,
+        home: Optional[pathlib.Path] = None,
+    ) -> None:
         self.custom_dirs = skill_dirs
+        self.home = home
 
     def _dirs(self, root: Optional[pathlib.Path]) -> List[pathlib.Path]:
         if self.custom_dirs is not None:
             return self.custom_dirs
-        return default_skill_dirs(root)
+        return default_skill_dirs(root, home=self.home)
 
     def _load_catalog(self, root: Optional[pathlib.Path]) -> Dict[str, Tuple[LeafNode, pathlib.Path]]:
         catalog: Dict[str, Tuple[LeafNode, pathlib.Path]] = {}

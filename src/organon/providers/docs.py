@@ -39,6 +39,9 @@ TOP_LEVEL_DOCS = (
     "README_en.md",
     "AGENTS.md",
     "CLAUDE.md",
+    "GEMINI.md",
+    "CODEBUDDY.md",
+    "CURSOR.md",
     "CONTRIBUTING.md",
     "ARCHITECTURE.md",
 )
