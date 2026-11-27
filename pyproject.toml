@@ -20,3 +20,7 @@ docs-meta = "organon.compat:docs_meta_main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[project.urls]
+Homepage = "https://github.com/monkey-sking/organon"
+Repository = "https://github.com/monkey-sking/organon"
