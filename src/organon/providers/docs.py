@@ -30,7 +30,18 @@ EXCLUDED_DIRS = {
     ".claude",
     ".gemini",
 }
-TOP_LEVEL_DOCS = ("README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "ARCHITECTURE.md")
+TOP_LEVEL_DOCS = (
+    "README.md",
+    "README.zh-CN.md",
+    "README.zh.md",
+    "README_zh.md",
+    "README_EN.md",
+    "README_en.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "ARCHITECTURE.md",
+)
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 MAX_SECTION_LINES = 200
 
@@ -85,7 +96,21 @@ class DocsProvider:
 
         doc_title = file_path.stem
         headings: List[Tuple[int, int, str]] = []
+        in_fence = False
+        fence_marker = ""
         for idx, line in enumerate(lines, start=1):
+            stripped = line.lstrip()
+            if stripped.startswith(("```", "~~~")):
+                marker = stripped[:3]
+                if not in_fence:
+                    in_fence = True
+                    fence_marker = marker
+                elif stripped.startswith(fence_marker):
+                    in_fence = False
+                    fence_marker = ""
+                continue
+            if in_fence:
+                continue
             m = HEADING_RE.match(line)
             if m:
                 lvl = len(m.group(1))

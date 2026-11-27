@@ -183,6 +183,11 @@ class OrganonTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             repo = pathlib.Path(td)
             (repo / "AGENTS.md").write_text("# Repo Rules\nAlways test auth.\n", encoding="utf-8")
+            (repo / "README.md").write_text(
+                "# Web App\n\n## Overview\nEnglish overview.\n```bash\n# shell comment not a heading\nnpm test\n```\n",
+                encoding="utf-8",
+            )
+            (repo / "README.zh-CN.md").write_text("# Web 应用\n\n## 概览\n中文概览说明。\n", encoding="utf-8")
             (repo / "package.json").write_text('{"name":"web-app"}', encoding="utf-8")
             (repo / "docs").mkdir()
             (repo / "docs" / "auth.md").write_text("# Auth\n\n## Token Refresh\nRotate JWT cleanly.\n", encoding="utf-8")
@@ -200,6 +205,11 @@ class OrganonTestCase(unittest.TestCase):
             uris = [n.uri for _, n in hits]
             self.assertIn("doc://docs/auth.md#Token Refresh", uris)
             self.assertFalse(any("archive" in u for u in uris))
+
+            en_hits = [n.uri for _, n in t.search("English overview", branch="doc", root=repo)]
+            zh_hits = [n.uri for _, n in t.search("中文概览说明", branch="doc", root=repo)]
+            self.assertIn("doc://README.md#Overview", en_hits)
+            self.assertIn("doc://README.zh-CN.md#概览", zh_hits)
 
             _, rendered, edges = t.activate("doc://docs/auth.md#Token Refresh", root=repo, session_id="web")
             self.assertIn("Immune Antibodies", rendered)
