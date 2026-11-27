@@ -96,7 +96,29 @@ sequenceDiagram
 
 ---
 
-## 三、社会组织分工与三权分立流程
+## 三、社会组织分工、五层问题边界与无人值守睡眠契约
+
+### 1. 问题的五个层次（自上而下管边界）
+
+- **L1 哲学层**：终极价值与存在判据（不可违背的北极星，永不衰减）
+- **L2 思想层**：第一性原理与核心准则（`rule://` 核心宪法与三权分立）
+- **L3 战略层**：架构边界、取舍与岗位分工（`role://`、`doc://` 架构规划）
+- **L4 战术层**：场景打法、规范章节与防坑（`skill://`、`doc://#section`、`⚡` 突触、`🛡️` 免疫抗体）
+- **L5 执行层**：具体工具调用、代码编辑与 0-Token 脊髓反射门禁（`mcp://`、Hooks、静态检查脚本）
+
+> **核心铁律**：执行/战术层角色遇到**思想/战略层分歧时严禁瞎猜或私改**，必须在决策边界停下；**人醒着定方向（L1–L3），人睡着时 AI 在 L4–L5 按契约安全推进（拿不准挂起 / 做错门禁自纠 / 卡住留干净断点）**。
+
+### 2. 知识向上蒸馏五阶梯（`orgn distill` 自下而上进化）
+
+```mermaid
+flowchart LR
+    I["1. 信息 (Raw Turns)"] --> K["2. 知识 (doc:// / retro*)"]
+    K -->|"orgn distill 识别未配门禁的复盘"| S["3. 技能 (skill:// / Scripts)"]
+    S -->|"高频赫布共激活沉淀"| M["4. 思维模式 (rule:// / 🛡️抗体)"]
+    M --> R["5. 跨层逻辑推理能力"]
+```
+
+### 3. 社会组织三权分立流程
 
 ```mermaid
 flowchart LR
@@ -169,9 +191,12 @@ orgn activate "doc://docs/architecture.md#Auth" --root /path/to/repo --session a
 orgn synapses "doc://docs/api.md" --connect "rule://AGENTS.md" --reason "API contract rule"
 orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --hazard "Token leak in logs" --guard "npm test"
 
-# 社会岗位上岗简报（喂给子 Agent / Headless Runner）
+# 社会岗位上岗简报（含五层权限边界 + 无人值守睡眠契约，喂给子 Agent / Headless Runner）
 orgn role --root /path/to/repo
 orgn role builder --root /path/to/repo
+
+# 知识向上蒸馏审计（识别待升级为门禁的复盘 + 高频共激活突触）
+orgn distill --root /path/to/repo
 
 # 人体夜间睡眠修剪（清理 14 天以上过期赫布边，保留免疫抗体）
 orgn prune --min-weight 0.15 --max-age-days 14
@@ -196,7 +221,7 @@ organon serve
 }
 ```
 
-暴露 6 个轻量元工具：`organon_tree`、`organon_search`、`organon_activate`、`organon_synapses`、`organon_role`、`organon_prune`。
+暴露 7 个轻量元工具：`organon_tree`、`organon_search`、`organon_activate`、`organon_synapses`、`organon_role`、`organon_prune`、`organon_distill`。
 
 ### 4. 自定义项目岗位（`<repo>/.agents/roles.json`）
 

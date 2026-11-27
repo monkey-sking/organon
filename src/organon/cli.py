@@ -7,6 +7,7 @@ import sys
 from typing import List, Optional
 
 from . import __version__
+from .distill import render_distill_report
 from .hosts import inspect_hosts, install_hosts
 from .mcp_proxy.__main__ import main as mcp_proxy_main
 from .mcp_server import serve_stdio
@@ -59,6 +60,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_hosts = sub.add_parser("hosts", help="Inspect or install Organon + BOOTSTRAP guidance across local AI hosts")
     p_hosts.add_argument("--install", action="store_true", help="Write Organon block and switch MEMORY.md startup to BOOTSTRAP.md")
+
+    p_distill = sub.add_parser("distill", help="Run 5-stage distillation ladder & 5-layer audit (信息->知识->技能->思维模式)")
+    p_distill.add_argument("--root", help="Repository root path")
 
     sub.add_parser("mcp", help="Run built-in mcp-meta proxy (serve/list/call/import)")
     sub.add_parser("serve", help="Run stdio MCP server")
@@ -164,6 +168,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     )
                 else:
                     print(f"{row['host']:<12} missing         {row['path']}")
+        return 0
+
+    if args.command == "distill":
+        print(render_distill_report(tree, root=args.root))
         return 0
 
     parser.print_help()

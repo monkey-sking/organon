@@ -7,6 +7,7 @@ import sys
 from typing import Any, Dict, Optional
 
 from . import __version__
+from .distill import render_distill_report
 from .roles import load_roles, render_role_brief
 from .tree import OrganonTree
 
@@ -85,6 +86,16 @@ MCP_TOOLS = [
             "type": "object",
             "properties": {
                 "min_weight": {"type": "number", "description": "Minimum decayed weight to keep (default 0.15)."},
+            },
+        },
+    },
+    {
+        "name": "organon_distill",
+        "description": "5-stage knowledge distillation (Information -> Knowledge -> Skill -> Mental Model -> Reasoning) & 5-layer problem audit.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": {"type": "string", "description": "Optional repository root path."},
             },
         },
     },
@@ -179,6 +190,8 @@ def handle_rpc_request(req: Dict[str, Any], tree: OrganonTree) -> Optional[Dict[
                 f"Sleep consolidation complete: pruned_synapses={stats['pruned_synapses']}, "
                 f"pruned_activations={stats['pruned_activations']}, remaining={stats['remaining_synapses']}"
             )
+        elif tool_name == "organon_distill":
+            text = render_distill_report(tree, root=root)
         else:
             return {
                 "jsonrpc": "2.0",

@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
+from organon.distill import render_distill_report
 from organon.hosts import inspect_hosts, install_hosts
 from organon.mcp_server import handle_rpc_request
 from organon.roles import render_role_brief
@@ -97,7 +98,15 @@ class OrganonTestCase(unittest.TestCase):
         tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
         self.assertEqual(
             tool_names,
-            ["organon_tree", "organon_search", "organon_activate", "organon_synapses", "organon_role", "organon_prune"],
+            [
+                "organon_tree",
+                "organon_search",
+                "organon_activate",
+                "organon_synapses",
+                "organon_role",
+                "organon_prune",
+                "organon_distill",
+            ],
         )
 
         call_resp = handle_rpc_request(
@@ -281,6 +290,32 @@ class OrganonTestCase(unittest.TestCase):
             self.assertIn("rule://.agents/rules/tokens.md", targets)
             self.assertIn("skill://visual-walkthrough", targets)
             self.assertIn("concept match", rendered)
+
+    def test_five_layer_hierarchy_and_sleep_autonomy_in_role_brief(self) -> None:
+        brief = render_role_brief(self.tree, "builder", root=self.root)
+        self.assertIsNotNone(brief)
+        self.assertIn("Five-Layer Authority & Unattended Sleep Policy", brief)
+        self.assertIn("Allowed Layers", brief)
+        self.assertIn("Escalate Upward", brief)
+        self.assertIn("on_ambiguity", brief)
+        self.assertIn("on_failure", brief)
+        self.assertIn("on_blocked", brief)
+
+    def test_distillation_ladder_report(self) -> None:
+        retro_no_guard = self.root / "Docs" / "Process" / "retro-no-guard.md"
+        retro_no_guard.parent.mkdir(parents=True, exist_ok=True)
+        retro_no_guard.write_text("# Retro: Manual Check\n- Root Cause: Forgot manual review.\n", encoding="utf-8")
+
+        # Record 2x co-activation so Hebbian pair crosses distillation threshold
+        self.tree.synapses.record_activation("d1", "skill://app-shots")
+        self.tree.synapses.record_activation("d1", "rule://.agents/rules/ui.md")
+        self.tree.synapses.record_activation("d2", "skill://app-shots")
+        self.tree.synapses.record_activation("d2", "rule://.agents/rules/ui.md")
+
+        report = render_distill_report(self.tree, root=self.root)
+        self.assertIn("五层问题体系覆盖度", report)
+        self.assertIn("doc://Docs/Process/retro-no-guard.md", report)
+        self.assertIn("coactivations=2", report)
 
 
 if __name__ == "__main__":

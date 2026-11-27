@@ -224,6 +224,48 @@ class SynapseGraph:
         except (sqlite3.OperationalError, OSError):
             return 0
 
+    def top_hebbian_edges(self, min_coactivations: int = 2, limit: int = 10) -> List[SynapseEdge]:
+        """Return strongest recurring Hebbian edges (deduplicated undirected pairs)."""
+        now_ts = time.time()
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason
+                    FROM synapses
+                    WHERE kind = 'hebbian' AND coactivations >= ?
+                    ORDER BY coactivations DESC, base_weight DESC
+                    LIMIT ?
+                    """,
+                    (min_coactivations, limit * 2),
+                ).fetchall()
+        except (sqlite3.OperationalError, OSError):
+            return []
+
+        seen_pairs: Set[tuple[str, str]] = set()
+        out: List[SynapseEdge] = []
+        for r in rows:
+            s_uri = str(r["source_uri"])
+            t_uri = str(r["target_uri"])
+            pair = (s_uri, t_uri) if s_uri <= t_uri else (t_uri, s_uri)
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            decayed = float(r["base_weight"]) * _decay_factor(float(r["last_fired_ts"]), now_ts)
+            out.append(
+                SynapseEdge(
+                    source_uri=s_uri,
+                    target_uri=t_uri,
+                    kind="hebbian",
+                    weight=round(decayed, 3),
+                    coactivations=int(r["coactivations"]),
+                    reason=str(r["reason"]),
+                )
+            )
+            if len(out) >= limit:
+                break
+        return out
+
     def connect(
         self,
         source_uri: str,
