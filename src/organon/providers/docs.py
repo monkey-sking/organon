@@ -10,7 +10,19 @@ from typing import List, Optional, Tuple
 from ..models import LeafNode
 from .text_utils import score_text, tokenize_query
 
-DOC_ROOT_NAMES = ("Docs", "docs", "doc", "documentation")
+DOC_ROOT_NAMES = (
+    "Docs",
+    "docs",
+    "doc",
+    "documentation",
+    "specs",
+    "rfcs",
+    "adr",
+    "adrs",
+    "wiki",
+    "design",
+)
+MONOREPO_CONTAINERS = ("packages", "apps", "crates", "services")
 EXCLUDED_DIRS = {
     "Archive",
     "archive",
@@ -30,6 +42,7 @@ EXCLUDED_DIRS = {
     ".claude",
     ".gemini",
 }
+# Note: AGENTS.md / CLAUDE.md / GEMINI.md / CODEBUDDY.md / CURSOR.md live canonically in rule://
 TOP_LEVEL_DOCS = (
     "README.md",
     "README.zh-CN.md",
@@ -37,13 +50,10 @@ TOP_LEVEL_DOCS = (
     "README_zh.md",
     "README_EN.md",
     "README_en.md",
-    "AGENTS.md",
-    "CLAUDE.md",
-    "GEMINI.md",
-    "CODEBUDDY.md",
-    "CURSOR.md",
     "CONTRIBUTING.md",
     "ARCHITECTURE.md",
+    "CHANGELOG.md",
+    "DESIGN.md",
 )
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 MAX_SECTION_LINES = 200
@@ -52,11 +62,42 @@ MAX_SECTION_LINES = 200
 class DocsProvider:
     branch = "doc"
 
+    def _iter_doc_roots(self, root: pathlib.Path) -> List[pathlib.Path]:
+        wanted_dirs = {n.lower() for n in DOC_ROOT_NAMES}
+        mono_Names = {n.lower() for n in MONOREPO_CONTAINERS}
+        doc_roots: List[pathlib.Path] = []
+        try:
+            root_entries = sorted(root.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return doc_roots
+
+        for entry in root_entries:
+            if not entry.is_dir() or entry.name in EXCLUDED_DIRS:
+                continue
+            low = entry.name.lower()
+            if low in wanted_dirs:
+                doc_roots.append(entry)
+            elif low in mono_Names:
+                try:
+                    pkgs = sorted(entry.iterdir(), key=lambda p: p.name)
+                except OSError:
+                    continue
+                for pkg in pkgs:
+                    if not pkg.is_dir() or pkg.name in EXCLUDED_DIRS:
+                        continue
+                    try:
+                        sub_entries = sorted(pkg.iterdir(), key=lambda p: p.name)
+                    except OSError:
+                        continue
+                    for sub in sub_entries:
+                        if sub.is_dir() and sub.name.lower() in wanted_dirs:
+                            doc_roots.append(sub)
+        return doc_roots
+
     def _iter_files(self, root: pathlib.Path) -> List[pathlib.Path]:
         files: List[pathlib.Path] = []
         seen_inodes: set[tuple[int, int]] = set()
         wanted_top = {n.lower() for n in TOP_LEVEL_DOCS}
-        wanted_dirs = {n.lower() for n in DOC_ROOT_NAMES}
 
         try:
             root_entries = sorted(root.iterdir(), key=lambda p: p.name)
@@ -65,15 +106,16 @@ class DocsProvider:
 
         for p in root_entries:
             if p.is_file() and p.name.lower() in wanted_top:
-                st = p.stat()
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
                 key = (st.st_dev, st.st_ino)
                 if key not in seen_inodes:
                     seen_inodes.add(key)
                     files.append(p)
 
-        for docs_dir in root_entries:
-            if not (docs_dir.is_dir() and docs_dir.name.lower() in wanted_dirs):
-                continue
+        for docs_dir in self._iter_doc_roots(root):
             for dirpath, dirnames, filenames in os.walk(docs_dir):
                 dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
                 for fn in sorted(filenames):
@@ -188,7 +230,12 @@ class DocsProvider:
         scored.sort(key=lambda item: item[0], reverse=True)
         return scored[:limit]
 
-    def activate(self, target: str, root: Optional[pathlib.Path] = None) -> Optional[Tuple[LeafNode, str]]:
+    def activate(
+        self,
+        target: str,
+        root: Optional[pathlib.Path] = None,
+        offset: int = 1,
+    ) -> Optional[Tuple[LeafNode, str]]:
         if root is None:
             return None
         root_resolved = root.resolve()
@@ -207,6 +254,7 @@ class DocsProvider:
 
         lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
         total = len(lines)
+        rel_offset = max(1, int(offset))
 
         if heading_q:
             sections = self._split_sections(root_resolved, file_path)
@@ -217,11 +265,15 @@ class DocsProvider:
             if not chosen:
                 return None
             node, _ = chosen
-            s_ln = node.start_line or 1
-            e_ln = min(node.end_line or total, s_ln + MAX_SECTION_LINES - 1)
+            base_start = node.start_line or 1
+            target_end = node.end_line or total
+            s_ln = min(target_end, base_start + rel_offset - 1) if total > 0 else 1
+            e_ln = min(target_end, s_ln + MAX_SECTION_LINES - 1)
         else:
-            s_ln = 1
-            e_ln = min(total, MAX_SECTION_LINES)
+            base_start = 1
+            target_end = total
+            s_ln = min(max(1, total), rel_offset)
+            e_ln = min(total, s_ln + MAX_SECTION_LINES - 1)
             node = LeafNode(
                 uri=f"doc://{rel_path}",
                 branch=self.branch,
@@ -232,6 +284,13 @@ class DocsProvider:
                 end_line=e_ln,
             )
 
-        numbered = "\n".join(f"L{ln}: {lines[ln - 1]}" for ln in range(s_ln, e_ln + 1))
+        numbered = "\n".join(f"L{ln}: {lines[ln - 1]}" for ln in range(s_ln, e_ln + 1)) if total > 0 else ""
         header = f"# {rel_path} (L{s_ln}-L{e_ln} of {total})"
-        return node, f"{header}\n\n{numbered}"
+        body = f"{header}\n\n{numbered}"
+        if e_ln < target_end:
+            next_offset = (e_ln - base_start) + 2
+            body += (
+                f"\n\n... [Truncated at {MAX_SECTION_LINES} lines — "
+                f"pass offset={next_offset} to read L{e_ln + 1}-L{target_end}]"
+            )
+        return node, body

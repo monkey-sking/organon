@@ -1,12 +1,16 @@
-"""Rules branch provider (rule://<rel_or_global_path>) across AI coding hosts."""
+"""Rules branch provider (rule://<rel_or_global_path>[#<heading>]) across AI coding hosts."""
 
 from __future__ import annotations
 
 import pathlib
+import re
 from typing import Dict, List, Optional, Tuple
 
 from ..models import LeafNode
 from .text_utils import parse_frontmatter, score_text, tokenize_query
+
+MAX_RULE_LINES = 200
+HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 
 REPO_TOP_RULE_FILES = (
     "AGENTS.md",
@@ -28,6 +32,33 @@ REPO_RULE_DIRS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     (".clinerules", ("*.md",)),
     (".roo/rules", ("*.md",)),
 )
+
+
+def _split_rule_headings(lines: List[str]) -> List[Tuple[int, int, str]]:
+    headings: List[Tuple[int, int, str]] = []
+    in_fence = False
+    fence_marker = ""
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif stripped.startswith(fence_marker):
+                in_fence = False
+                fence_marker = ""
+            continue
+        if in_fence:
+            continue
+        m = HEADING_RE.match(line)
+        if m:
+            headings.append((idx, len(m.group(1)), m.group(2).strip()))
+    out: List[Tuple[int, int, str]] = []
+    for i, (s_ln, _lvl, text) in enumerate(headings):
+        e_ln = headings[i + 1][0] - 1 if i + 1 < len(headings) else len(lines)
+        out.append((s_ln, e_ln, text))
+    return out
 
 
 class RulesProvider:
@@ -96,7 +127,9 @@ class RulesProvider:
             except OSError:
                 continue
             meta, body = parse_frontmatter(text)
-            trig = meta.get("trigger") or ("always_on" if not meta.get("globs") and not meta.get("alwaysApply") else meta.get("alwaysApply", "glob"))
+            trig = meta.get("trigger") or (
+                "always_on" if not meta.get("globs") and not meta.get("alwaysApply") else meta.get("alwaysApply", "glob")
+            )
             desc = meta.get("description", "")
             if not desc:
                 first_lines = [ln.strip() for ln in body.splitlines() if ln.strip() and not ln.startswith("#")]
@@ -129,11 +162,68 @@ class RulesProvider:
         scored.sort(key=lambda item: item[0], reverse=True)
         return scored[:limit]
 
-    def activate(self, target: str, root: Optional[pathlib.Path] = None) -> Optional[Tuple[LeafNode, str]]:
+    def activate(
+        self,
+        target: str,
+        root: Optional[pathlib.Path] = None,
+        offset: int = 1,
+    ) -> Optional[Tuple[LeafNode, str]]:
+        if "#" in target:
+            rel_key, heading_q = target.split("#", 1)
+        else:
+            rel_key, heading_q = target, None
+
         items = self._collect(root)
-        pair = items.get(target)
+        pair = items.get(rel_key)
         if not pair:
             return None
-        node, fp = pair
+        base_node, fp = pair
         content = fp.read_text(encoding="utf-8", errors="replace")
-        return node, f"# Rule: {node.title}\nPath: {fp}\n\n{content}"
+        lines = content.splitlines()
+        total = len(lines)
+        rel_offset = max(1, int(offset))
+
+        if heading_q:
+            sections = _split_rule_headings(lines)
+            ql = heading_q.strip().lower()
+            exact = [sec for sec in sections if sec[2].lower() == ql]
+            partial = [sec for sec in sections if ql in sec[2].lower()]
+            chosen = exact[0] if exact else (partial[0] if partial else None)
+            if not chosen:
+                return None
+            sec_start, sec_end, sec_title = chosen
+            s_ln = min(sec_end, sec_start + rel_offset - 1) if total > 0 else 1
+            e_ln = min(sec_end, s_ln + MAX_RULE_LINES - 1)
+            sliced = "\n".join(lines[s_ln - 1 : e_ln])
+            node = LeafNode(
+                uri=f"rule://{rel_key}#{sec_title}",
+                branch=self.branch,
+                title=f"{rel_key} :: {sec_title}",
+                summary=base_node.summary,
+                path=str(fp),
+                start_line=s_ln,
+                end_line=e_ln,
+            )
+            out = f"# Rule: {rel_key}#{sec_title} (L{s_ln}-L{e_ln} of {total})\nPath: {fp}\n\n{sliced}"
+            if e_ln < sec_end:
+                next_off = (e_ln - sec_start) + 2
+                out += f"\n\n... [Truncated at {MAX_RULE_LINES} lines — pass offset={next_off} to read L{e_ln + 1}-L{sec_end}]"
+            return node, out
+
+        if total <= MAX_RULE_LINES and rel_offset == 1:
+            return base_node, f"# Rule: {base_node.title}\nPath: {fp}\n\n{content}"
+
+        s_ln = min(max(1, total), rel_offset)
+        e_ln = min(total, s_ln + MAX_RULE_LINES - 1)
+        sliced = "\n".join(lines[s_ln - 1 : e_ln]) if total > 0 else ""
+        out = f"# Rule: {base_node.title} (L{s_ln}-L{e_ln} of {total})\nPath: {fp}\n\n{sliced}"
+        if e_ln < total:
+            sections = _split_rule_headings(lines)
+            sec_hints = [f"`rule://{rel_key}#{sec[2]}`" for sec in sections[:8]]
+            out += (
+                f"\n\n... [Truncated at {MAX_RULE_LINES} lines — pass offset={e_ln + 1} "
+                f"to read L{e_ln + 1}-L{total}]"
+            )
+            if sec_hints:
+                out += "\n[📑 Rule Sections]: " + ", ".join(sec_hints)
+        return base_node, out

@@ -8,6 +8,16 @@ from typing import Dict, List, Optional, Tuple
 from ..models import LeafNode
 from .text_utils import parse_frontmatter, score_text, tokenize_query
 
+MAX_SKILL_LINES = 250
+BUNDLED_RESOURCE_DIRS = ("scripts", "references", "assets", "templates")
+
+REPO_EAGER_SKILL_REL_DIRS = (
+    ".claude/skills",
+    ".cursor/skills",
+    ".codex/skills",
+    ".gemini/skills",
+)
+
 
 def _plugin_skill_dirs(plugins_root: pathlib.Path) -> List[pathlib.Path]:
     if not plugins_root.is_dir():
@@ -24,6 +34,21 @@ def _plugin_skill_dirs(plugins_root: pathlib.Path) -> List[pathlib.Path]:
     return found
 
 
+def eager_host_skill_dirs(home: Optional[pathlib.Path] = None) -> List[Tuple[str, pathlib.Path]]:
+    """Global skill directories eagerly injected into system prompts by AI hosts."""
+    h = home or pathlib.Path.home()
+    return [
+        ("claude", h / ".claude" / "skills"),
+        ("codex", h / ".codex" / "skills"),
+        ("cursor", h / ".cursor" / "skills"),
+        ("antigravity", h / ".gemini" / "config" / "skills"),
+        ("codebuddy", h / ".codebuddy" / "skills"),
+        ("workbuddy", h / ".workbuddy" / "skills"),
+        ("opencode", h / ".config" / "opencode" / "skills"),
+        ("dsh", h / ".dsh" / "skills"),
+    ]
+
+
 def default_skill_dirs(
     root: Optional[pathlib.Path] = None,
     home: Optional[pathlib.Path] = None,
@@ -33,15 +58,13 @@ def default_skill_dirs(
     if root is not None:
         for rel in (
             ".agents/skills",
-            ".claude/skills",
-            ".cursor/skills",
-            ".codex/skills",
-            ".gemini/skills",
+            *REPO_EAGER_SKILL_REL_DIRS,
         ):
             dirs.append(root / rel)
 
     dirs.extend(
         [
+            h / ".config" / "organon" / "skills",
             h / ".config" / "magpie" / "library" / "skills",
             h / ".agents" / "skills",
             h / ".gemini" / "config" / "skills",
@@ -60,6 +83,20 @@ def default_skill_dirs(
     return dirs
 
 
+def _list_bundled_resources(skill_dir: pathlib.Path, limit: int = 20) -> List[str]:
+    found: List[str] = []
+    for sub_name in BUNDLED_RESOURCE_DIRS:
+        sub = skill_dir / sub_name
+        if not sub.is_dir():
+            continue
+        for fp in sorted(sub.rglob("*")):
+            if fp.is_file() and not fp.name.startswith("."):
+                found.append(fp.relative_to(skill_dir).as_posix())
+                if len(found) >= limit:
+                    return found
+    return found
+
+
 class SkillProvider:
     branch = "skill"
 
@@ -75,6 +112,33 @@ class SkillProvider:
         if self.custom_dirs is not None:
             return self.custom_dirs
         return default_skill_dirs(root, home=self.home)
+
+    def find_duplicates(self, root: Optional[pathlib.Path] = None) -> Dict[str, List[str]]:
+        """Return skill names appearing in 2+ distinct directories (first wins, rest shadowed)."""
+        by_name: Dict[str, List[str]] = {}
+        seen_real: set[pathlib.Path] = set()
+        for d in self._dirs(root):
+            if not d.is_dir():
+                continue
+            try:
+                names = sorted(d.iterdir(), key=lambda p: p.name)
+            except OSError:
+                continue
+            for entry in names:
+                if entry.name.startswith("."):
+                    continue
+                sf = entry / "SKILL.md"
+                if not sf.is_file():
+                    continue
+                try:
+                    real_sf = sf.resolve()
+                except OSError:
+                    real_sf = sf
+                if real_sf in seen_real:
+                    continue
+                seen_real.add(real_sf)
+                by_name.setdefault(entry.name, []).append(str(sf))
+        return {k: v for k, v in by_name.items() if len(v) > 1}
 
     def _load_catalog(self, root: Optional[pathlib.Path]) -> Dict[str, Tuple[LeafNode, pathlib.Path]]:
         catalog: Dict[str, Tuple[LeafNode, pathlib.Path]] = {}
@@ -116,18 +180,51 @@ class SkillProvider:
     def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
         terms, cjk_chars, phrase = tokenize_query(query)
         scored: List[Tuple[int, LeafNode]] = []
-        for node, _ in self._load_catalog(root).values():
-            s = score_text(terms, cjk_chars, phrase, node.title, node.summary)
+        for node, skill_file in self._load_catalog(root).values():
+            s_head = score_text(terms, cjk_chars, phrase, node.title, node.summary)
+            s_body = 0
+            try:
+                raw = skill_file.read_text(encoding="utf-8", errors="replace")
+                _, body = parse_frontmatter(raw)
+                s_body = score_text(terms, cjk_chars, phrase, "", body[:3000])
+            except OSError:
+                pass
+            s = s_head + (s_body // 3 if s_body > 0 else 0)
             if s > 0:
                 scored.append((s, node))
         scored.sort(key=lambda item: item[0], reverse=True)
         return scored[:limit]
 
-    def activate(self, target: str, root: Optional[pathlib.Path] = None) -> Optional[Tuple[LeafNode, str]]:
+    def activate(
+        self,
+        target: str,
+        root: Optional[pathlib.Path] = None,
+        offset: int = 1,
+    ) -> Optional[Tuple[LeafNode, str]]:
         catalog = self._load_catalog(root)
         item = catalog.get(target)
         if not item:
             return None
         node, skill_file = item
-        content = skill_file.read_text(encoding="utf-8", errors="replace")
-        return node, f"# Skill: {node.title}\nPath: {skill_file}\n\n{content}"
+        lines = skill_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        total = len(lines)
+        s_ln = max(1, min(max(1, total), int(offset)))
+        e_ln = min(total, s_ln + MAX_SKILL_LINES - 1)
+        sliced = "\n".join(lines[s_ln - 1 : e_ln]) if total > 0 else ""
+
+        parts = [f"# Skill: {node.title}\nPath: {skill_file}"]
+        if total > MAX_SKILL_LINES or s_ln > 1:
+            parts[0] += f" (L{s_ln}-L{e_ln} of {total})"
+        parts.append(sliced)
+
+        if e_ln < total:
+            parts.append(
+                f"... [Truncated at {MAX_SKILL_LINES} lines — pass offset={e_ln + 1} to read L{e_ln + 1}-L{total}]"
+            )
+
+        resources = _list_bundled_resources(skill_file.parent)
+        if resources:
+            res_block = ["[📦 Bundled Skill Resources]"] + [f"- `{skill_file.parent / rel}`" for rel in resources]
+            parts.append("\n".join(res_block))
+
+        return node, "\n\n".join(parts)

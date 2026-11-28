@@ -15,10 +15,10 @@ Stuffing 200 MCP tools, 80 skills, 300 docs, and 60 KB of historical memory into
 
 Pure lazy loaders (`mcp-meta`, `skill-meta`, `docs-meta`) cut idle tokens by ~90%, but isolated lazy loaders create **knowledge silos**: reading a UI spec does not remind the agent which static gate checks that rule, or which bug broke that screen last week.
 
-Organon unifies lazy meta-tools, associative memory, instincts, and role governance into one pure-Python, zero-dependency engine:
+Organon unifies lazy meta-tools, associative memory, instincts, role governance, and **reversible legacy context slimming (`orgn slim`)** into one pure-Python, zero-dependency engine:
 
 1. **Organ · Brain & Immune System**: Sparse cortical activation (`L0 → L1 → L2`) + lateral synapses (`⚡` innate cross-references & Hebbian co-activation) + automatic **immune antibodies (`🛡️`)** extracted from `retro*.md` / `postmortem*.md` / `incident*.md`.
-2. **Organism · Instincts & Sleep**: Zero-token spinal reflex gate auto-detection (`gate.sh`, `Makefile`, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`) + `orgn prune` offline sleep consolidation that decays stale Hebbian links while preserving permanent postmortem antibodies.
+2. **Organism · Instincts & Sleep**: Zero-token spinal reflex gate auto-detection (`gate.sh`, `Makefile`, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`) + `orgn prune` offline sleep consolidation + `orgn slim` bloat doctor & reversible one-command slimmer.
 3. **Organization · Separation of Powers**: Language-agnostic built-in roles (`builder`, `verifier`, `auditor`, `investigator`) extensible via `<repo>/.agents/roles.json`, enforcing `builder != verifier` by contract alongside an unattended sleep-autonomy policy.
 
 ---
@@ -36,18 +36,18 @@ flowchart TB
 
     subgraph Brain["Organ · Brain (L0/L1/L2 Sparse Tree + Lateral Synapses)"]
         Trunk["L0 Tree Trunk (organon_tree)"]
-        B1["skill:// (SKILL.md)"]
-        B2["doc:// (docs/Docs/**/*.md, archives excluded)"]
+        B1["skill:// (SKILL.md + bundled resources)"]
+        B2["doc:// (docs/specs/rfcs/adr, archives excluded)"]
         B3["rule:// (AGENTS.md / CLAUDE.md / .agents/rules)"]
-        B4["mcp:// (MCP Servers)"]
-        B5["memory:// (BOOTSTRAP & AMH CLI)"]
+        B4["mcp:// (Single-entry mcp_tools + mcp_call)"]
+        B5["memory:// (BOOTSTRAP & repo-scoped ranking)"]
         Synapse["⚡ Lateral Synapses (Innate + Hebbian 14d Half-Life)"]
     end
 
     subgraph Organism["Organism & Immune Layer (Instincts & Sleep)"]
         Reflex["⚡ Spinal Reflex (0-Token Hooks / Test & Lint Gates)"]
         Immune["🛡️ Immune Antibodies (retro/postmortem/incident + SQLite)"]
-        Prune["🌙 Sleep Consolidation (orgn prune)"]
+        Prune["🌙 Sleep Consolidation (orgn prune & orgn slim)"]
     end
 
     Host --> Role
@@ -82,11 +82,11 @@ sequenceDiagram
     T-->>A: Counts across 5 branches + persisted synapse count
     A->>T: L1 organon_search(query="auth token")
     T-->>A: Matched leaf URIs + 1-line summaries only
-    A->>T: L2 organon_activate(uri, session_id)
+    A->>T: L2 organon_activate(uri, session_id, offset=1)
     T->>S: record_activation(session_id, uri) reinforces recent Hebbian co-activation
     T->>S: spread(uri, content) computes innate refs + decayed Hebbian weights
     T->>I: scan_retro_antibodies(root, content) surfaces historical incident antibodies
-    T-->>A: Bounded section (<=200 lines) + [⚡ Organon Synapses] + [🛡️ Immune Antibodies]
+    T-->>A: Bounded paginated section (<=200 lines) + [⚡ Organon Synapses] + [🛡️ Immune Antibodies]
 ```
 
 ### Four Lateral Synapse Mechanisms
@@ -95,8 +95,8 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | **Innate Structural Synapse** | `innate` | Automatically extracted from `skill://` / `doc://` / `rule://` URIs, file paths, skill names, and shared domain concepts | Computed live as docs and rules evolve |
 | **Hebbian Co-Activation Synapse** | `hebbian` | Bidirectionally reinforced whenever the same `session_id` activates two leaves within a 30-minute window | 14-day exponential half-life; weak edges pruned via `orgn prune` |
-| **Explicit Domain Synapse** | `explicit` | Manually wired via `orgn synapses A --connect B` | Persistent; never decays over time |
-| **Immune Antibody Synapse** | `antibody` | Auto-scanned from `retro*` / `postmortem*` / `incident*` / `.agents/antibodies.json` or registered via `orgn antibody` | Permanent immune memory; never deleted during sleep pruning |
+| **Explicit Domain Synapse** | `explicit` | Manually wired via `orgn synapses A --connect B` | Persistent; removable via `--disconnect` |
+| **Immune Antibody Synapse** | `antibody` | Auto-scanned from `retro*` / `postmortem*` / `incident*` / `.agents/antibodies.json` or registered via `orgn antibody` | Permanent immune memory; never deleted during sleep pruning (retired by archiving retro or `--disconnect`) |
 
 ---
 
@@ -153,11 +153,11 @@ Organon ships 4 language-agnostic built-in roles (auto-detecting `pyproject.toml
 
 | Branch Prefix | Auto-Discovered Sources | Example URI |
 | --- | --- | --- |
-| `skill://` | `<repo>/.{agents,claude,cursor,codex,gemini}/skills`, `~/.config/magpie/library/skills`, `~/.agents/skills`, `~/.gemini/config/{skills,plugins/*/skills}`, `~/.claude/{skills,plugins/*/skills}`, `~/.codex/skills`, `~/.cursor/skills`, `~/.codebuddy/skills`, `~/.workbuddy/skills`, `~/.config/opencode/skills`, `~/.dsh/skills` | `skill://code-review` |
-| `doc://` | `<repo>/docs/`, `Docs/`, `doc/`, `documentation/` plus top-level `README*.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODEBUDDY.md`, `CURSOR.md`, `ARCHITECTURE.md` (auto-skips `archive` / `deprecated` / `legacy`) | `doc://docs/architecture.md#Auth` |
-| `rule://` | `<repo>/{AGENTS,CLAUDE,GEMINI,CODEBUDDY,CURSOR}.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`, `<repo>/.{agents,claude,cursor,windsurf,roo}/rules/*.{md,mdc}`, plus global `~/.gemini/GEMINI.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.codebuddy/CODEBUDDY.md`, `~/.dsh/AGENTS.md`, `~/.config/opencode/AGENTS.md` | `rule://.cursor/rules/ui.mdc` |
+| `skill://` | `<repo>/.{agents,claude,cursor,codex,gemini}/skills`, `~/.config/organon/skills`, `~/.config/magpie/library/skills`, `~/.agents/skills`, `~/.gemini/config/{skills,plugins/*/skills}`, `~/.claude/{skills,plugins/*/skills}`, `~/.codex/skills`, `~/.cursor/skills`, `~/.codebuddy/skills`, `~/.workbuddy/skills`, `~/.config/opencode/skills`, `~/.dsh/skills` (lists bundled `scripts/` & `references/` on activation) | `skill://code-review` |
+| `doc://` | `<repo>/{docs,Docs,doc,documentation,specs,rfcs,adr,adrs,wiki,design}/`, monorepo `packages/*/docs/`, plus top-level `README*.md`, `ARCHITECTURE.md`, `DESIGN.md` (auto-skips `archive` / `deprecated` / `legacy`, supports `--offset` pagination) | `doc://docs/architecture.md#Auth` |
+| `rule://` | `<repo>/{AGENTS,CLAUDE,GEMINI,CODEBUDDY,CURSOR}.md` (canonically owned by `rule://` with `#heading` slicing & 200-line pagination), `.cursorrules`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`, `<repo>/.{agents,claude,cursor,windsurf,roo}/rules/*.{md,mdc}`, plus global host rule files | `rule://CLAUDE.md#Security` |
 | `mcp://` | `<repo>/.mcp.json`, `~/.config/magpie/library.json`, `~/.config/mcp-meta/servers.json`, plus standalone host MCP configs in Antigravity, Cursor, Claude, CodeBuddy, WorkBuddy, and OpenCode (auto-redacts secrets/tokens) | `mcp://github` |
-| `memory://` | `~/.ai-memory/BOOTSTRAP.md`, `ai-memory-hub search` (`memory://search/<q>`), cross-AI conversation turn recall via `ai-memory-hub capture recall` (`memory://recall/<q>`), plus native host memory notes (`~/.claude/projects/*/memory/*.md`, `~/.workbuddy/memory/*.md`, `~/.cursor/memories/*.md`, Antigravity `knowledge/**/*.md`) | `memory://recall/auth` |
+| `memory://` | `~/.ai-memory/BOOTSTRAP.md`, `ai-memory-hub search` (`memory://search/<q>`), `ai-memory-hub capture recall` (`memory://recall/<q>`), plus native host memory notes (`~/.claude/projects/*/memory/*.md` repo-scoped to prevent cross-project bleed) | `memory://recall/auth` |
 
 ---
 
@@ -172,11 +172,11 @@ Evaluated in a zero-prior-context `codex exec` run against a production codebase
 
 ---
 
-## 6. Installation & Usage
+## 6. Installation, Context Slimming & Usage
 
-### 1. Install (Python >= 3.10, zero third-party dependencies, 5 built-in entrypoints)
+### 1. Install & One-Command Reversible Context Slimming (`orgn slim`)
 
-One package installs `organon`, `orgn`, and backward-compatible `mcp-meta`, `skill-meta`, and `docs-meta` CLIs (including the built-in stdio + HTTP MCP proxy engine):
+One package installs `organon`, `orgn`, and backward-compatible `mcp-meta`, `skill-meta`, and `docs-meta` CLIs:
 
 ```bash
 git clone https://github.com/monkey-sking/organon.git
@@ -185,8 +185,17 @@ cd organon
 python3 -m unittest discover -s tests -v
 pip install -e .
 
-# Optional: wire Organon + compact BOOTSTRAP startup across local hosts (Antigravity / Codex / Claude / CodeBuddy)
-orgn hosts --install
+# 1) Read-only bloat audit across all 5 branches (mcp, skill, rule, memory, doc)
+orgn slim --root /path/to/repo
+
+# 2) Safe migration (manifest-backed): move direct host MCPs into lazy pool + switch MEMORY.md -> BOOTSTRAP.md
+orgn slim --apply --root /path/to/repo
+
+# 3) Full 5-branch slimming (also consolidates eager host skills & splits >150-line entry rules into .agents/rules/)
+orgn slim --apply --all --root /path/to/repo
+
+# 4) Instant byte-for-byte rollback anytime
+orgn slim --restore
 ```
 
 ### 2. Common CLI Commands (`organon` / short alias `orgn`)
@@ -199,44 +208,47 @@ orgn tree --root /path/to/repo
 orgn search "auth token" --root /path/to/repo
 orgn search "architecture" --branch doc --root /path/to/repo
 
-# L2: Activate a bounded leaf section + reinforce Hebbian links + surface synapses & antibodies
+# L2: Activate a bounded leaf section (supports --offset pagination) + surface synapses & antibodies
 orgn activate "doc://docs/architecture.md#Auth" --root /path/to/repo --session auth-fix
+orgn activate "doc://specs/protocol.md#Handshake" --root /path/to/repo --offset 201
 
-# Explicitly wire domain synapses or register persistent immune antibodies
+# Explicitly wire, inspect, or disconnect domain synapses & immune antibodies
 orgn synapses "doc://docs/api.md" --connect "rule://AGENTS.md" --reason "API contract rule"
 orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --hazard "Token leak in logs" --guard "npm test"
+orgn synapses "doc://docs/api.md" --disconnect "rule://AGENTS.md"
 
 # Role onboarding brief (5-layer authority bounds + sleep-autonomy contract for subagents / CI runners)
 orgn role --root /path/to/repo
 orgn role builder --root /path/to/repo
 
-# Upward distillation audit (find ungated retros & high-frequency co-activated leaf pairs)
+# Upward distillation audit (read-only audit of ungated retros & high-frequency co-activated leaf pairs)
 orgn distill --root /path/to/repo
 
 # Offline sleep consolidation (prune decayed Hebbian edges older than 14 days; keep antibodies)
 orgn prune --min-weight 0.15 --max-age-days 14
 ```
 
-### 3. Connect to Any MCP Host
+### 3. Single-Entry MCP Host Connection (`organon serve`)
 
 ```bash
-organon serve
+organon serve --with-proxy
 ```
 
-Add to your host's `mcp_config.json`:
+Keep **only `organon`** in your host's `mcp_config.json`:
 
 ```json
 {
   "mcpServers": {
     "organon": {
       "command": "organon",
-      "args": ["serve"]
+      "args": ["serve", "--with-proxy"]
     }
   }
 }
 ```
 
-Exposes 7 lightweight meta-tools: `organon_tree`, `organon_search`, `organon_activate`, `organon_synapses`, `organon_role`, `organon_prune`, and `organon_distill`.
+- When `~/.config/mcp-meta/servers.json` exists (or `--with-proxy` is passed), `organon serve` exposes all 7 context meta-tools (`organon_tree`, `organon_search`, `organon_activate`, `organon_synapses`, `organon_role`, `organon_prune`, `organon_distill`) **plus** the 2 upstream MCP lazy proxy tools (`mcp_tools`, `mcp_call`) in a single process.
+- If you already run Magpie Hub separately, `organon serve` (or `--no-proxy`) exposes only the 7 context meta-tools without tool-name collisions.
 
 ### 4. Custom Repository Roles (`<repo>/.agents/roles.json`)
 
@@ -256,6 +268,7 @@ Exposes 7 lightweight meta-tools: `organon_tree`, `organon_search`, `organon_act
 ### 5. Environment Variables
 
 - `ORGANON_DB`: Custom SQLite path for the synapse & antibody graph (default: `~/.config/organon/synapses.db`; automatically falls back to a temp path in read-only sandboxes).
+- `MCP_META_CONFIG`: Custom upstream MCP proxy config path (default: `~/.config/mcp-meta/servers.json`).
 
 ---
 

@@ -11,7 +11,18 @@ from typing import List, Optional, Tuple
 from .models import SynapseEdge
 from .providers.text_utils import score_text, tokenize_query
 
-DOC_ROOT_NAMES = ("Docs", "docs", "doc", "documentation")
+DOC_ROOT_NAMES = (
+    "Docs",
+    "docs",
+    "doc",
+    "documentation",
+    "specs",
+    "rfcs",
+    "adr",
+    "adrs",
+    "postmortems",
+    "incidents",
+)
 EXCLUDED_DIRS = {"Archive", "archive", "archives", "deprecated", "legacy", "old", "05-归档", ".git", "node_modules", ".build"}
 RETRO_FILE_RE = re.compile(r"^(?:retro|postmortem|incident|pitfall).*\.(?:md|markdown)$", re.IGNORECASE)
 GUARD_RE = re.compile(

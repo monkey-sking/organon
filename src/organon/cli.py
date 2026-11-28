@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from typing import List, Optional
 
@@ -12,6 +13,7 @@ from .hosts import inspect_hosts, install_hosts
 from .mcp_proxy.__main__ import main as mcp_proxy_main
 from .mcp_server import serve_stdio
 from .roles import load_roles, render_role_brief
+from .slim import apply_slim, audit_bloat, render_audit_report, restore_slim
 from .tree import OrganonTree
 
 
@@ -36,11 +38,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_act.add_argument("uri", help="Leaf URI (e.g. skill://..., doc://...#heading, rule://...)")
     p_act.add_argument("--root", help="Repository root path")
     p_act.add_argument("--session", default="cli", help="Session ID for Hebbian co-activation")
+    p_act.add_argument("--offset", type=int, default=1, help="1-based starting line offset for paginated leaves")
     p_act.add_argument("--no-record", action="store_true", help="Do not record Hebbian activation")
 
-    p_syn = sub.add_parser("synapses", help="Inspect or explicitly connect lateral synapses")
+    p_syn = sub.add_parser("synapses", help="Inspect, connect, or disconnect lateral synapses")
     p_syn.add_argument("uri", nargs="?", help="Source leaf URI")
     p_syn.add_argument("--connect", dest="connect_to", help="Target leaf URI to connect")
+    p_syn.add_argument("--disconnect", dest="disconnect_from", help="Target leaf URI to disconnect (removes explicit/antibody/hebbian edge)")
+    p_syn.add_argument("--one-way", action="store_true", help="Only disconnect source -> target instead of both directions")
     p_syn.add_argument("--reason", default="explicit connection", help="Reason for explicit synapse")
     p_syn.add_argument("--root", help="Repository root path")
 
@@ -61,11 +66,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_hosts = sub.add_parser("hosts", help="Inspect or install Organon + BOOTSTRAP guidance across local AI hosts")
     p_hosts.add_argument("--install", action="store_true", help="Write Organon block and switch MEMORY.md startup to BOOTSTRAP.md")
 
+    p_slim = sub.add_parser("slim", help="Audit startup context bloat across all 5 branches or safely slim with rollback")
+    p_slim.add_argument("--root", help="Repository root path")
+    p_slim.add_argument("--apply", action="store_true", help="Execute reversible slimming (creates backup manifest)")
+    p_slim.add_argument("--skills", action="store_true", help="Consolidate eager host skill folders into lazy pools (with --apply)")
+    p_slim.add_argument("--split-rules", action="store_true", help="Split oversized entry rule files (>150 lines) into .agents/rules/ (with --apply)")
+    p_slim.add_argument("--all", action="store_true", help="Enable MCP + Bootstrap + Skills + Split-Rules together (with --apply)")
+    p_slim.add_argument("--restore", action="store_true", help="Roll back the latest (or --backup-id) slim backup")
+    p_slim.add_argument("--backup-id", help="Specific backup ID to restore with --restore")
+    p_slim.add_argument("--json", action="store_true", help="Emit JSON output")
+
     p_distill = sub.add_parser("distill", help="Run 5-stage distillation ladder & 5-layer audit (信息->知识->技能->思维模式)")
     p_distill.add_argument("--root", help="Repository root path")
 
     sub.add_parser("mcp", help="Run built-in mcp-meta proxy (serve/list/call/import)")
-    sub.add_parser("serve", help="Run stdio MCP server")
+
+    p_serve = sub.add_parser("serve", help="Run stdio MCP server (auto-mounts mcp_tools/mcp_call when servers.json exists)")
+    proxy_grp = p_serve.add_mutually_exclusive_group()
+    proxy_grp.add_argument("--with-proxy", action="store_true", help="Force-enable built-in mcp_tools & mcp_call upstream proxy")
+    proxy_grp.add_argument("--no-proxy", action="store_true", help="Disable upstream MCP proxy tools (expose only 7 organon_* tools)")
+    p_serve.add_argument("--config", help="Optional upstream MCP servers.json config path")
     return parser
 
 
@@ -78,7 +98,42 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(raw_argv)
 
     if args.command == "serve":
-        serve_stdio()
+        with_proxy: Optional[bool] = True if args.with_proxy else (False if args.no_proxy else None)
+        serve_stdio(with_proxy=with_proxy, proxy_config=args.config)
+        return 0
+
+    if args.command == "slim":
+        if args.restore:
+            res = restore_slim(backup_id=args.backup_id)
+            if args.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            elif res["status"] == "restored":
+                print(f"Restored backup {res['backup_id']} ({res['restored_items']} item(s) rolled back).")
+            else:
+                print(f"Error: {res['message']}", file=sys.stderr)
+                return 1
+            return 0
+
+        if args.apply:
+            inc_skills = bool(args.skills or args.all)
+            inc_rules = bool(args.split_rules or args.all)
+            res = apply_slim(root=args.root, include_skills=inc_skills, split_rules=inc_rules)
+            if args.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            elif res["status"] == "already_slim":
+                print("Everything is already slim — no files modified.")
+            else:
+                print(f"Applied {len(res['actions'])} slimming action(s) (backup_id={res['backup_id']}):")
+                for act in res["actions"]:
+                    print(f"  - {act}")
+                print(f"Rollback anytime via: orgn slim --restore --backup-id {res['backup_id']}")
+            return 0
+
+        audit = audit_bloat(root=args.root)
+        if args.json:
+            print(json.dumps(audit, indent=2, ensure_ascii=False))
+        else:
+            print(render_audit_report(audit))
         return 0
 
     tree = OrganonTree()
@@ -106,6 +161,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             root=args.root,
             session_id=args.session,
             record_hebbian=not args.no_record,
+            offset=args.offset,
         )
         if node is None:
             print(rendered, file=sys.stderr)
@@ -114,6 +170,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "synapses":
+        if args.uri and args.disconnect_from:
+            removed = tree.synapses.disconnect(
+                args.uri,
+                args.disconnect_from,
+                bidirectional=not args.one_way,
+            )
+            print(f"Disconnected {args.uri} and {args.disconnect_from} (removed {removed} edge(s))")
+            return 0
         if args.uri and args.connect_to:
             tree.synapses.connect(args.uri, args.connect_to, reason=args.reason)
             print(f"Connected {args.uri} <-> {args.connect_to} ({args.reason})")
@@ -148,7 +212,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "prune":
-        stats = tree.synapses.prune(min_weight=args.min_weight, max_activation_age_days=args.max_age_days)
+        stats = tree.synapses.prune(min_weight=args.min_weight, max_activation_age_days=args.min_age_days if hasattr(args, "min_age_days") else args.max_age_days)
         print(
             f"Sleep consolidation complete: pruned_synapses={stats['pruned_synapses']}, "
             f"pruned_activations={stats['pruned_activations']}, remaining={stats['remaining_synapses']}"

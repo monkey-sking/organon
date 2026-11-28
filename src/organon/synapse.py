@@ -330,6 +330,36 @@ class SynapseGraph:
 
         self._run_write(_op)
 
+    def disconnect(
+        self,
+        source_uri: str,
+        target_uri: str,
+        bidirectional: bool = True,
+        kind: Optional[str] = None,
+    ) -> int:
+        """Remove persisted synapse or immune antibody edge(s) between two URIs."""
+        pairs = [(source_uri, target_uri)]
+        if bidirectional and target_uri != source_uri:
+            pairs.append((target_uri, source_uri))
+
+        def _op(conn: sqlite3.Connection) -> int:
+            removed = 0
+            for src, dst in pairs:
+                if kind:
+                    cur = conn.execute(
+                        "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ? AND kind = ?",
+                        (src, dst, kind),
+                    )
+                else:
+                    cur = conn.execute(
+                        "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
+                        (src, dst),
+                    )
+                removed += cur.rowcount if cur.rowcount is not None else 0
+            return removed
+
+        return int(self._run_write(_op))  # type: ignore[arg-type]
+
     def prune(
         self,
         min_weight: float = 0.15,

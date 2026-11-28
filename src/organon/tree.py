@@ -88,6 +88,7 @@ class OrganonTree:
         session_id: str = "default",
         record_hebbian: bool = True,
         top_k_synapses: int = 5,
+        offset: int = 1,
     ) -> Tuple[Optional[LeafNode], str, List[SynapseEdge]]:
         if "://" not in uri:
             return None, f"Error: invalid Organon URI '{uri}' (expected <branch>://<target>).", []
@@ -98,7 +99,10 @@ class OrganonTree:
             return None, f"Error: unknown branch '{branch}'. Available: {', '.join(self.providers)}", []
 
         r = self.resolve_root(root)
-        res = prov.activate(target, root=r)  # type: ignore[attr-defined]
+        try:
+            res = prov.activate(target, root=r, offset=offset)  # type: ignore[attr-defined]
+        except TypeError:
+            res = prov.activate(target, root=r)  # type: ignore[attr-defined]
         if res is None:
             return None, f"Error: leaf '{uri}' not found under {r}.", []
 

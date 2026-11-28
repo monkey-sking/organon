@@ -1,13 +1,17 @@
-"""Zero-dependency JSON-RPC 2.0 stdio MCP server for Organon."""
+"""Zero-dependency JSON-RPC 2.0 stdio MCP server for Organon (with optional single-entry MCP proxy)."""
 
 from __future__ import annotations
 
 import json
+import os
+import pathlib
 import sys
 from typing import Any, Dict, Optional
 
 from . import __version__
 from .distill import render_distill_report
+from .mcp_proxy.config import ConfigError, USER_CONFIG_PATHS, load_config, resolve_config_path
+from .mcp_proxy.server import MetaServer
 from .roles import load_roles, render_role_brief
 from .tree import OrganonTree
 
@@ -49,19 +53,21 @@ MCP_TOOLS = [
                 "uri": {"type": "string", "description": "Leaf URI returned by organon_search or a synapse."},
                 "root": {"type": "string", "description": "Optional repository root path."},
                 "session_id": {"type": "string", "description": "Session key for Hebbian co-activation (default 'mcp')."},
+                "offset": {"type": "integer", "description": "Optional 1-based starting line offset for paginated leaves (default 1)."},
             },
             "required": ["uri"],
         },
     },
     {
         "name": "organon_synapses",
-        "description": "Inspect lateral synapses for a leaf URI, or wire an explicit/antibody edge between two leaves.",
+        "description": "Inspect lateral synapses for a leaf URI, wire an explicit/antibody edge, or disconnect an existing edge.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "uri": {"type": "string", "description": "Source leaf URI."},
-                "connect_to": {"type": "string", "description": "Optional target leaf URI to wire."},
+                "connect_to": {"type": "string", "description": "Optional target leaf URI to wire or disconnect."},
                 "kind": {"type": "string", "enum": ["explicit", "antibody"], "description": "Edge kind when wiring (default explicit)."},
+                "disconnect": {"type": "boolean", "description": "Set true with uri and connect_to to remove persisted edge(s)."},
                 "reason": {"type": "string", "description": "Reason or hazard description when wiring."},
                 "guard": {"type": "string", "description": "Optional mandatory guard script (for antibody edges)."},
                 "root": {"type": "string", "description": "Optional repository root path."},
@@ -102,12 +108,62 @@ MCP_TOOLS = [
 ]
 
 
-def handle_rpc_request(req: Dict[str, Any], tree: OrganonTree) -> Optional[Dict[str, Any]]:
+def build_optional_proxy(
+    with_proxy: Optional[bool] = None,
+    proxy_config: Optional[str] = None,
+    home: Optional[pathlib.Path] = None,
+) -> Optional[MetaServer]:
+    """Create an embedded MetaServer (`mcp_tools` & `mcp_call`) when enabled or auto-detected."""
+    if with_proxy is False:
+        return None
+
+    candidate: Optional[str] = None
+    if proxy_config:
+        candidate = os.path.expanduser(proxy_config)
+    elif with_proxy is True:
+        if home is not None:
+            for rel in (".config/mcp-meta/servers.json", ".config/mcp-meta/config.json", ".config/magpie/library.json"):
+                fp = home / rel
+                if fp.is_file():
+                    candidate = str(fp)
+                    break
+        else:
+            candidate = resolve_config_path(None)
+    else:
+        env_cfg = os.environ.get("MCP_META_CONFIG")
+        if env_cfg and os.path.exists(os.path.expanduser(env_cfg)):
+            candidate = os.path.expanduser(env_cfg)
+        else:
+            base = home or pathlib.Path.home()
+            for p in USER_CONFIG_PATHS:
+                rel = p[2:] if p.startswith("~/") else p
+                fp = base / rel
+                if fp.is_file():
+                    candidate = str(fp)
+                    break
+
+    if not candidate or not os.path.exists(candidate):
+        return None
+
+    try:
+        specs, resolved = load_config(candidate)
+    except ConfigError:
+        return None
+    return MetaServer(specs, reload=lambda: load_config(resolved))
+
+
+def handle_rpc_request(
+    req: Dict[str, Any],
+    tree: OrganonTree,
+    proxy: Optional[MetaServer] = None,
+) -> Optional[Dict[str, Any]]:
     req_id = req.get("id")
+    method = req.get("method")
+    if method in ("notifications/initialized", "notifications/cancelled"):
+        return None
     if req_id is None:
         return None
 
-    method = req.get("method")
     params = req.get("params") or {}
 
     if method == "initialize":
@@ -121,13 +177,34 @@ def handle_rpc_request(req: Dict[str, Any], tree: OrganonTree) -> Optional[Dict[
             },
         }
 
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}}
+        tools = list(MCP_TOOLS)
+        if proxy is not None:
+            tools.extend(proxy.tools_spec())
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
 
     if method == "tools/call":
         tool_name = params.get("name")
         args = params.get("arguments") or {}
         root = args.get("root")
+
+        if proxy is not None and tool_name == "mcp_tools":
+            text, is_err = proxy.tool_mcp_tools(args)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
+            }
+        if proxy is not None and tool_name == "mcp_call":
+            text, is_err = proxy.tool_mcp_call(args)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
+            }
 
         if tool_name == "organon_tree":
             ov = tree.overview(root=root)
@@ -147,16 +224,21 @@ def handle_rpc_request(req: Dict[str, Any], tree: OrganonTree) -> Optional[Dict[
         elif tool_name == "organon_activate":
             uri = str(args.get("uri") or "")
             sid = str(args.get("session_id") or "mcp")
-            _, rendered, _ = tree.activate(uri, root=root, session_id=sid)
+            offset = int(args.get("offset") or 1)
+            _, rendered, _ = tree.activate(uri, root=root, session_id=sid, offset=offset)
             text = rendered
         elif tool_name == "organon_synapses":
             uri = args.get("uri")
             connect_to = args.get("connect_to")
             edge_kind = str(args.get("kind") or "explicit")
+            do_disconnect = bool(args.get("disconnect"))
             reason = str(args.get("reason") or "explicit synapse")
             guard = str(args.get("guard") or "")
             if uri and connect_to:
-                if edge_kind == "antibody":
+                if do_disconnect:
+                    removed = tree.synapses.disconnect(str(uri), str(connect_to))
+                    text = f"Disconnected `{uri}` <-> `{connect_to}` (removed {removed} edge(s))"
+                elif edge_kind == "antibody":
                     tree.synapses.add_antibody(str(uri), str(connect_to), hazard=reason, guard=guard)
                     text = f"Registered immune antibody: `{uri}` -> `{connect_to}` ({reason})"
                 else:
@@ -212,22 +294,31 @@ def handle_rpc_request(req: Dict[str, Any], tree: OrganonTree) -> Optional[Dict[
     }
 
 
-def serve_stdio(tree: Optional[OrganonTree] = None) -> None:
+def serve_stdio(
+    tree: Optional[OrganonTree] = None,
+    with_proxy: Optional[bool] = None,
+    proxy_config: Optional[str] = None,
+) -> None:
     engine = tree or OrganonTree()
-    while True:
-        line = sys.stdin.readline()
-        if not line:
-            break
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            req = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(req, dict):
-            continue
-        resp = handle_rpc_request(req, engine)
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+    proxy = build_optional_proxy(with_proxy=with_proxy, proxy_config=proxy_config, home=engine.home)
+    try:
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(req, dict):
+                continue
+            resp = handle_rpc_request(req, engine, proxy=proxy)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+    finally:
+        if proxy is not None:
+            proxy.close()
