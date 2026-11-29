@@ -1,4 +1,4 @@
-"""Skill branch provider (skill://<name>) across repo and multi-host AI directories."""
+"""Skill branch provider (skill://<name>) across repo, mounts, and multi-host AI directories."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import pathlib
 from typing import Dict, List, Optional, Tuple
 
 from ..models import LeafNode
+from ..mounts import load_mounts, mounts_for_branch
 from .text_utils import parse_frontmatter, score_text, tokenize_query
 
 MAX_SKILL_LINES = 250
@@ -52,6 +53,8 @@ def eager_host_skill_dirs(home: Optional[pathlib.Path] = None) -> List[Tuple[str
 def default_skill_dirs(
     root: Optional[pathlib.Path] = None,
     home: Optional[pathlib.Path] = None,
+    mounts_path: Optional[pathlib.Path] = None,
+    include_global_mounts: bool = True,
 ) -> List[pathlib.Path]:
     h = home or pathlib.Path.home()
     dirs: List[pathlib.Path] = []
@@ -61,6 +64,18 @@ def default_skill_dirs(
             *REPO_EAGER_SKILL_REL_DIRS,
         ):
             dirs.append(root / rel)
+
+    skill_mounts = mounts_for_branch(
+        load_mounts(
+            root=root,
+            home=home,
+            mounts_path=mounts_path,
+            include_global=include_global_mounts,
+        ),
+        "skill",
+    )
+    for m in skill_mounts:
+        dirs.append(m.path)
 
     dirs.extend(
         [
@@ -104,14 +119,23 @@ class SkillProvider:
         self,
         skill_dirs: Optional[List[pathlib.Path]] = None,
         home: Optional[pathlib.Path] = None,
+        mounts_path: Optional[pathlib.Path] = None,
+        include_global_mounts: bool = True,
     ) -> None:
         self.custom_dirs = skill_dirs
         self.home = home
+        self.mounts_path = mounts_path
+        self.include_global_mounts = include_global_mounts
 
     def _dirs(self, root: Optional[pathlib.Path]) -> List[pathlib.Path]:
         if self.custom_dirs is not None:
             return self.custom_dirs
-        return default_skill_dirs(root, home=self.home)
+        return default_skill_dirs(
+            root,
+            home=self.home,
+            mounts_path=self.mounts_path,
+            include_global_mounts=self.include_global_mounts,
+        )
 
     def find_duplicates(self, root: Optional[pathlib.Path] = None) -> Dict[str, List[str]]:
         """Return skill names appearing in 2+ distinct directories (first wins, rest shadowed)."""
@@ -127,7 +151,7 @@ class SkillProvider:
             for entry in names:
                 if entry.name.startswith("."):
                     continue
-                sf = entry / "SKILL.md"
+                sf = entry / ("SKILL" + ".md")
                 if not sf.is_file():
                     continue
                 try:
@@ -152,7 +176,7 @@ class SkillProvider:
             for entry in names:
                 if entry.name.startswith(".") or entry.name in catalog:
                     continue
-                skill_file = entry / "SKILL.md"
+                skill_file = entry / ("SKILL" + ".md")
                 if not skill_file.is_file():
                     continue
                 try:

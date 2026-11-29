@@ -1,4 +1,4 @@
-"""Rules branch provider (rule://<rel_or_global_path>[#<heading>]) across AI coding hosts."""
+"""Rules branch provider (rule://<rel_or_global_or_mount_path>[#<heading>]) across AI coding hosts."""
 
 from __future__ import annotations
 
@@ -7,10 +7,12 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from ..models import LeafNode
+from ..mounts import load_mounts, mounts_for_branch, walk_markdown_files
 from .text_utils import parse_frontmatter, score_text, tokenize_query
 
 MAX_RULE_LINES = 200
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+RULE_EXCLUDED_DIRS = {"Archive", "archive", "deprecated", "legacy", ".git", "node_modules"}
 
 REPO_TOP_RULE_FILES = (
     "AGENTS.md",
@@ -64,8 +66,15 @@ def _split_rule_headings(lines: List[str]) -> List[Tuple[int, int, str]]:
 class RulesProvider:
     branch = "rule"
 
-    def __init__(self, home: Optional[pathlib.Path] = None) -> None:
+    def __init__(
+        self,
+        home: Optional[pathlib.Path] = None,
+        mounts_path: Optional[pathlib.Path] = None,
+        include_global_mounts: bool = True,
+    ) -> None:
         self.home = home
+        self.mounts_path = mounts_path
+        self.include_global_mounts = include_global_mounts
 
     def _home(self) -> pathlib.Path:
         return self.home or pathlib.Path.home()
@@ -118,6 +127,22 @@ class RulesProvider:
             for p in sorted(set(matched), key=lambda x: x.name):
                 if p.is_file():
                     candidates.append((f"{prefix}/{p.name}", p))
+
+        rule_mounts = mounts_for_branch(
+            load_mounts(
+                root=root,
+                home=self.home,
+                mounts_path=self.mounts_path,
+                include_global=self.include_global_mounts,
+            ),
+            "rule",
+        )
+        for m in rule_mounts:
+            if m.path.is_file():
+                candidates.append((f"mount/{m.alias}/{m.path.name}", m.path))
+            elif m.path.is_dir():
+                for sub_rel, fp in walk_markdown_files(m.path, RULE_EXCLUDED_DIRS, extensions=(".md", ".markdown", ".mdc")):
+                    candidates.append((f"mount/{m.alias}/{sub_rel}", fp))
 
         for rel_key, fp in candidates:
             if rel_key in items:

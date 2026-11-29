@@ -1,16 +1,47 @@
-"""Memory branch provider: bridges AMH (BOOTSTRAP, search, capture recall) & native AI memory notes."""
+"""Memory branch provider: bridges AMH (BOOTSTRAP, search, recall), native AI memory notes, & mounted memory dirs."""
 
 from __future__ import annotations
 
+import os
 import pathlib
 import shutil
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
 from ..models import LeafNode
+from ..mounts import load_mounts, mounts_for_branch, walk_markdown_files
 from .text_utils import score_text, tokenize_query
 
 MAX_MEMORY_LINES = 200
+MEM_EXCLUDED_DIRS = {"Archive", "archive", "deprecated", "legacy", ".git", "node_modules", ".obsidian", ".trash"}
+
+
+def _resolve_cli_bin(name: str, home: Optional[pathlib.Path] = None) -> Optional[str]:
+    """Find CLI binary across PATH and common user/Homebrew dirs (sandbox PermissionError-safe)."""
+    try:
+        found = shutil.which(name)
+        if found:
+            return found
+    except OSError:
+        pass
+    cands = [
+        (home or pathlib.Path.home()) / ".local" / "bin" / name,
+        (home or pathlib.Path.home()) / "bin" / name,
+    ]
+    if home is None:
+        cands.extend(
+            [
+                pathlib.Path("/opt/homebrew/bin") / name,
+                pathlib.Path("/usr/local/bin") / name,
+            ]
+        )
+    for cand in cands:
+        try:
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return str(cand)
+        except OSError:
+            continue
+    return None
 
 
 def claude_slug_matches_root(proj_slug: str, root: Optional[pathlib.Path]) -> bool:
@@ -35,8 +66,15 @@ def claude_slug_matches_root(proj_slug: str, root: Optional[pathlib.Path]) -> bo
 class MemoryProvider:
     branch = "memory"
 
-    def __init__(self, home: Optional[pathlib.Path] = None) -> None:
+    def __init__(
+        self,
+        home: Optional[pathlib.Path] = None,
+        mounts_path: Optional[pathlib.Path] = None,
+        include_global_mounts: bool = True,
+    ) -> None:
         self.home = home
+        self.mounts_path = mounts_path
+        self.include_global_mounts = include_global_mounts
 
     def _home(self) -> pathlib.Path:
         return self.home or pathlib.Path.home()
@@ -44,10 +82,10 @@ class MemoryProvider:
     def _bootstrap_path(self) -> pathlib.Path:
         return self._home() / ".ai-memory" / "BOOTSTRAP.md"
 
-    def _discover_host_memory_files(
+    def _discover_memory_files(
         self, root: Optional[pathlib.Path] = None
     ) -> Dict[str, Tuple[LeafNode, pathlib.Path, Optional[str]]]:
-        """Discover standalone Markdown memory/knowledge files written by local AI hosts."""
+        """Discover standalone host memory files + mounted memory folders/files."""
         h = self._home()
         items: Dict[str, Tuple[LeafNode, pathlib.Path, Optional[str]]] = {}
         candidates: List[Tuple[str, pathlib.Path, Optional[str]]] = []
@@ -66,16 +104,29 @@ class MemoryProvider:
         )
         for host_name, mdir in host_mem_dirs:
             if mdir.is_dir():
-                for fp in sorted(mdir.glob("*.md")):
-                    if fp.is_file():
-                        candidates.append((f"host/{host_name}/{fp.name}", fp, None))
+                for sub_rel, fp in walk_markdown_files(mdir, MEM_EXCLUDED_DIRS):
+                    candidates.append((f"host/{host_name}/{sub_rel}", fp, None))
 
         agy_knowledge = h / ".gemini" / "antigravity" / "knowledge"
         if agy_knowledge.is_dir():
-            for fp in sorted(agy_knowledge.rglob("*.md")):
-                if fp.is_file():
-                    rel = fp.relative_to(agy_knowledge).as_posix()
-                    candidates.append((f"host/antigravity/{rel}", fp, None))
+            for sub_rel, fp in walk_markdown_files(agy_knowledge, MEM_EXCLUDED_DIRS):
+                candidates.append((f"host/antigravity/{sub_rel}", fp, None))
+
+        mem_mounts = mounts_for_branch(
+            load_mounts(
+                root=root,
+                home=self.home,
+                mounts_path=self.mounts_path,
+                include_global=self.include_global_mounts,
+            ),
+            "memory",
+        )
+        for m in mem_mounts:
+            if m.path.is_file():
+                candidates.append((f"mount/{m.alias}/{m.path.name}", m.path, None))
+            elif m.path.is_dir():
+                for sub_rel, fp in walk_markdown_files(m.path, MEM_EXCLUDED_DIRS):
+                    candidates.append((f"mount/{m.alias}/{sub_rel}", fp, None))
 
         for key, fp, proj_slug in candidates:
             if key in items:
@@ -133,7 +184,7 @@ class MemoryProvider:
             except OSError:
                 pass
 
-        for node, _, _ in self._discover_host_memory_files(root=root).values():
+        for node, _, _ in self._discover_memory_files(root=root).values():
             leaves.append(node)
         return leaves
 
@@ -166,7 +217,7 @@ class MemoryProvider:
                         )
                     )
 
-        for node, fp, proj_slug in self._discover_host_memory_files(root=root).values():
+        for node, fp, proj_slug in self._discover_memory_files(root=root).values():
             try:
                 body = fp.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -181,7 +232,8 @@ class MemoryProvider:
                 scored.append((s, node))
 
         q_clean = query.strip()
-        if shutil.which("ai-memory-hub") and q_clean:
+        amh_bin = _resolve_cli_bin("ai-memory-hub", home=self.home)
+        if amh_bin and q_clean:
             scored.append(
                 (
                     15,
@@ -242,9 +294,9 @@ class MemoryProvider:
                 return node, f"# AI Memory Bootstrap L{ln}\n\n{lines[ln - 1]}"
             return None
 
-        if target.startswith("host/"):
-            host_items = self._discover_host_memory_files(root=root)
-            pair = host_items.get(target)
+        if target.startswith(("host/", "mount/")):
+            all_items = self._discover_memory_files(root=root)
+            pair = all_items.get(target)
             if not pair:
                 return None
             node, fp, _ = pair
@@ -255,14 +307,16 @@ class MemoryProvider:
             clipped = "\n".join(lines[s_ln - 1 : e_ln]) if total > 0 else ""
             if e_ln < total:
                 clipped += f"\n\n... [truncated after {MAX_MEMORY_LINES} lines — pass offset={e_ln + 1} to read L{e_ln + 1}-L{total}]"
-            return node, f"# Host AI Memory: {node.title}\nPath: {fp}\n\n{clipped}"
+            label = "Mounted AI Memory" if target.startswith("mount/") else "Host AI Memory"
+            return node, f"# {label}: {node.title}\nPath: {fp}\n\n{clipped}"
 
+        amh_bin = _resolve_cli_bin("ai-memory-hub", home=self.home)
         if target.startswith("search/"):
             q = target[len("search/") :]
-            if not shutil.which("ai-memory-hub"):
+            if not amh_bin:
                 return None
             proc = subprocess.run(
-                ["ai-memory-hub", "search", q, "--limit", "8"],
+                [amh_bin, "search", q, "--limit", "8"],
                 capture_output=True,
                 text=True,
                 timeout=8,
@@ -273,10 +327,10 @@ class MemoryProvider:
 
         if target.startswith("recall/"):
             q = target[len("recall/") :]
-            if not shutil.which("ai-memory-hub"):
+            if not amh_bin:
                 return None
             proc = subprocess.run(
-                ["ai-memory-hub", "capture", "recall", q, "--limit", "6"],
+                [amh_bin, "capture", "recall", q, "--limit", "6"],
                 capture_output=True,
                 text=True,
                 timeout=8,

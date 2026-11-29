@@ -12,6 +12,7 @@ from .distill import render_distill_report
 from .hosts import inspect_hosts, install_hosts
 from .mcp_proxy.__main__ import main as mcp_proxy_main
 from .mcp_server import serve_stdio
+from .mounts import VALID_MOUNT_BRANCHES, add_mount, load_mounts, remove_mount
 from .roles import load_roles, render_role_brief
 from .slim import apply_slim, audit_bloat, render_audit_report, restore_slim
 from .tree import OrganonTree
@@ -25,7 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command")
 
-    p_tree = sub.add_parser("tree", help="Show cortical tree overview (branch leaf counts & synapses)")
+    p_tree = sub.add_parser("tree", help="Show cortical tree overview (branch leaf counts, mounts & synapses)")
     p_tree.add_argument("--root", help="Repository root path")
 
     p_search = sub.add_parser("search", help="Search leaves across all 5 branches or one branch")
@@ -35,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--limit", type=int, default=8, help="Max results")
 
     p_act = sub.add_parser("activate", help="Activate a leaf URI and spread activation to synapses & antibodies")
-    p_act.add_argument("uri", help="Leaf URI (e.g. skill://..., doc://...#heading, rule://...)")
+    p_act.add_argument("uri", help="Leaf URI (e.g. skill://..., doc://...#heading, doc://mount/<alias>/..., rule://...)")
     p_act.add_argument("--root", help="Repository root path")
     p_act.add_argument("--session", default="cli", help="Session ID for Hebbian co-activation")
     p_act.add_argument("--offset", type=int, default=1, help="1-based starting line offset for paginated leaves")
@@ -49,6 +50,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_syn.add_argument("--reason", default="explicit connection", help="Reason for explicit synapse")
     p_syn.add_argument("--root", help="Repository root path")
 
+    p_mount = sub.add_parser("mount", help="Mount external read-only knowledge folders/files globally or per-repo (zero copy)")
+    m_sub = p_mount.add_subparsers(dest="mount_action")
+    m_list = m_sub.add_parser("list", help="List active global and repository mounts")
+    m_list.add_argument("--root", help="Repository root path")
+    m_list.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    m_add = m_sub.add_parser("add", help="Register an external read-only mount (visible across all repos by default)")
+    m_add.add_argument("branch", choices=list(VALID_MOUNT_BRANCHES), help="Target branch (doc, retro, rule, memory, skill)")
+    m_add.add_argument("alias", help="Short mount alias (e.g. vault, mnemon, dsh-rules)")
+    m_add.add_argument("path", help="External folder or Markdown file path")
+    m_add.add_argument("--repo", action="store_true", help="Save to <root>/.agents/mounts.json instead of global ~/.config/organon/mounts.json")
+    m_add.add_argument("--root", help="Repository root path when using --repo")
+
+    m_rm = m_sub.add_parser("remove", help="Remove an existing mount by alias")
+    m_rm.add_argument("alias", help="Mount alias to remove")
+    m_rm.add_argument("--branch", choices=list(VALID_MOUNT_BRANCHES), help="Optional branch filter")
+    m_rm.add_argument("--repo", action="store_true", help="Remove from <root>/.agents/mounts.json instead of global mounts.json")
+    m_rm.add_argument("--root", help="Repository root path when using --repo")
+
     p_role = sub.add_parser("role", help="List social role profiles or render a role onboarding brief")
     p_role.add_argument("name", nargs="?", help="Role profile name (omit to list all roles)")
     p_role.add_argument("--root", help="Repository root path")
@@ -59,9 +79,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ab.add_argument("--hazard", required=True, help="Pitfall description")
     p_ab.add_argument("--guard", default="", help="Mandatory guard script or check")
 
-    p_prune = sub.add_parser("prune", help="Sleep consolidation: prune decayed weak Hebbian synapses")
+    p_prune = sub.add_parser("prune", help="Sleep consolidation: prune decayed weak Hebbian synapses, probe sessions, or dead URIs")
     p_prune.add_argument("--min-weight", type=float, default=0.15, help="Minimum decayed weight to retain")
     p_prune.add_argument("--max-age-days", type=float, default=14.0, help="Max age for activation log rows")
+    p_prune.add_argument("--session", help="Clean up activations & single-fire Hebbian edges for a session ID/prefix")
+    p_prune.add_argument("--prune-orphans", action="store_true", help="Remove non-antibody synapses pointing to deleted/unmounted leaves")
+    p_prune.add_argument("--root", help="Optional repository root path when pruning repo-local orphans")
 
     p_hosts = sub.add_parser("hosts", help="Inspect or install Organon + BOOTSTRAP guidance across local AI hosts")
     p_hosts.add_argument("--install", action="store_true", help="Write Organon block and switch MEMORY.md startup to BOOTSTRAP.md")
@@ -102,6 +125,51 @@ def main(argv: Optional[List[str]] = None) -> int:
         serve_stdio(with_proxy=with_proxy, proxy_config=args.config)
         return 0
 
+    if args.command == "mount":
+        act = getattr(args, "mount_action", None) or "list"
+        if act == "add":
+            repo_r = OrganonTree.resolve_root(args.root) if args.repo else None
+            try:
+                spec = add_mount(args.branch, args.alias, args.path, repo_root=repo_r)
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            uri_prefix = (
+                f"skill://<name>" if spec.branch == "skill"
+                else (f"doc://mount/{spec.alias}/..." if spec.branch in ("doc", "retro") else f"{spec.branch}://mount/{spec.alias}/...")
+            )
+            ab_note = " (+ auto immune antibodies)" if spec.branch == "retro" else ""
+            print(f"Mounted [{spec.scope}] {spec.branch}:{spec.alias} -> {spec.path} as `{uri_prefix}`{ab_note}")
+            return 0
+        if act == "remove":
+            repo_r = OrganonTree.resolve_root(args.root) if args.repo else None
+            removed = remove_mount(args.alias, branch=args.branch, repo_root=repo_r)
+            if removed == 0:
+                print(f"No matching mount '{args.alias}' found.", file=sys.stderr)
+                return 1
+            print(f"Removed {removed} mount(s) for '{args.alias}'.")
+            return 0
+
+        r = OrganonTree.resolve_root(getattr(args, "root", None))
+        mounts = load_mounts(root=r)
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    [{"branch": m.branch, "alias": m.alias, "path": str(m.path), "scope": m.scope, "exists": m.path.exists()} for m in mounts],
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        if not mounts:
+            print("No external mounts configured. Add one via: orgn mount add <doc|retro|rule|memory|skill> <alias> <path>")
+            return 0
+        print(f"Organon Active Mounts ({len(mounts)}):")
+        for m in mounts:
+            status = "ok" if m.path.exists() else "MISSING"
+            print(f"  - [{m.scope:<6}] {m.branch:<6} {m.alias:<16} ({status}) -> {m.path}")
+        return 0
+
     if args.command == "slim":
         if args.restore:
             res = restore_slim(backup_id=args.backup_id)
@@ -140,8 +208,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "tree":
         ov = tree.overview(root=args.root)
+        iso_tag = " [probe-isolated DB]" if ov.get("probe_isolated") else ""
         print(f"Organon Context Tree ({ov['root']})")
-        print(f"Total leaves: {ov['total_leaves']} | Persisted synapses: {ov['synapse_edges']}")
+        print(
+            f"Total leaves: {ov['total_leaves']} | Mounts: {ov['mounts']} | "
+            f"Persisted synapses: {ov['synapse_edges']}{iso_tag}"
+        )
         for br, cnt in ov["branches"].items():  # type: ignore[union-attr]
             print(f"  ├── {br}://   {cnt} leaves")
         return 0
@@ -170,8 +242,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "synapses":
+        syn = tree.synapses_for_root(args.root)
         if args.uri and args.disconnect_from:
-            removed = tree.synapses.disconnect(
+            removed = syn.disconnect(
                 args.uri,
                 args.disconnect_from,
                 bidirectional=not args.one_way,
@@ -179,16 +252,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"Disconnected {args.uri} and {args.disconnect_from} (removed {removed} edge(s))")
             return 0
         if args.uri and args.connect_to:
-            tree.synapses.connect(args.uri, args.connect_to, reason=args.reason)
+            syn.connect(args.uri, args.connect_to, reason=args.reason)
             print(f"Connected {args.uri} <-> {args.connect_to} ({args.reason})")
             return 0
         if args.uri:
-            edges = tree.synapses.spread(args.uri, known_leaves=tree.all_known_leaves(args.root), top_k=10)
+            edges = syn.spread(args.uri, known_leaves=tree.all_known_leaves(args.root), top_k=10)
             print(f"Synapses for {args.uri} ({len(edges)}):")
             for e in edges:
                 print(f"  - {e.target_uri} (weight={e.weight:.2f}, {e.kind}: {e.reason})")
             return 0
-        print(f"Persisted synapse edges: {tree.synapses.count_edges()}")
+        print(f"Persisted synapse edges: {syn.count_edges()}")
         return 0
 
     if args.command == "role":
@@ -207,14 +280,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "antibody":
-        tree.synapses.add_antibody(args.source_uri, args.target, hazard=args.hazard, guard=args.guard)
+        tree.synapses_for_root(None).add_antibody(args.source_uri, args.target, hazard=args.hazard, guard=args.guard)
         print(f"Registered immune antibody: {args.source_uri} -> {args.target}")
         return 0
 
     if args.command == "prune":
-        stats = tree.synapses.prune(min_weight=args.min_weight, max_activation_age_days=args.min_age_days if hasattr(args, "min_age_days") else args.max_age_days)
+        stats = tree.prune_with_context(
+            min_weight=args.min_weight,
+            max_age_days=args.max_age_days,
+            session_prefix=args.session,
+            prune_orphans=args.prune_orphans,
+            root=args.root,
+        )
         print(
-            f"Sleep consolidation complete: pruned_synapses={stats['pruned_synapses']}, "
+            f"Sleep consolidation complete: pruned_synapses={stats['pruned_synapses']} "
+            f"(orphans={stats['pruned_orphans']}), "
             f"pruned_activations={stats['pruned_activations']}, remaining={stats['remaining_synapses']}"
         )
         return 0

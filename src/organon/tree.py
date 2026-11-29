@@ -1,12 +1,14 @@
-"""OrganonTree: coordinates the 5 cortical branches, lateral synapses, and immune antibodies."""
+"""OrganonTree: coordinates the 5 cortical branches, mounts, lateral synapses, and immune antibodies."""
 
 from __future__ import annotations
 
+import os
 import pathlib
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from .immune import scan_retro_antibodies
 from .models import LeafNode, SynapseEdge
+from .mounts import load_mounts
 from .providers import (
     DocsProvider,
     McpProvider,
@@ -14,26 +16,67 @@ from .providers import (
     RulesProvider,
     SkillProvider,
 )
-from .synapse import SynapseGraph
+from .synapse import SynapseGraph, is_ephemeral_probe_path, probe_db_path
+
+GLOBAL_DETERMINISTIC_PREFIXES = (
+    "skill://",
+    "mcp://",
+    "doc://mount/",
+    "rule://mount/",
+    "rule://global/",
+    "memory://mount/",
+    "memory://host/",
+    "memory://bootstrap",
+)
 
 
 class OrganonTree:
-    """Unified L0/L1/L2 cortical context tree with lateral Hebbian synapses & immune antibodies."""
+    """Unified L0/L1/L2 cortical context tree with mounts, lateral synapses & immune antibodies."""
 
     def __init__(
         self,
         db_path: Optional[pathlib.Path] = None,
         skill_dirs: Optional[List[pathlib.Path]] = None,
         home: Optional[pathlib.Path] = None,
+        mounts_path: Optional[pathlib.Path] = None,
+        include_global_mounts: Optional[bool] = None,
     ) -> None:
         self.home = home
-        self.synapses = SynapseGraph(db_path=db_path)
+        self.mounts_path = mounts_path
+        if include_global_mounts is None:
+            self.include_global_mounts = not (
+                skill_dirs is not None and home is None and mounts_path is None
+            )
+        else:
+            self.include_global_mounts = bool(include_global_mounts)
+
+        self._explicit_db = db_path is not None or bool(os.environ.get("ORGANON_DB"))
+        self.synapses = SynapseGraph(db_path=db_path, home=home)
+        self._probe_synapses: Optional[SynapseGraph] = None
+
         self.providers: Dict[str, object] = {
-            "skill": SkillProvider(skill_dirs=skill_dirs, home=home),
-            "doc": DocsProvider(),
-            "rule": RulesProvider(home=home),
+            "skill": SkillProvider(
+                skill_dirs=skill_dirs,
+                home=home,
+                mounts_path=mounts_path,
+                include_global_mounts=self.include_global_mounts,
+            ),
+            "doc": DocsProvider(
+                home=home,
+                mounts_path=mounts_path,
+                include_global_mounts=self.include_global_mounts,
+            ),
+            "rule": RulesProvider(
+                home=home,
+                mounts_path=mounts_path,
+                include_global_mounts=self.include_global_mounts,
+            ),
             "mcp": McpProvider(home=home),
-            "memory": MemoryProvider(home=home),
+            "memory": MemoryProvider(
+                home=home,
+                mounts_path=mounts_path,
+                include_global_mounts=self.include_global_mounts,
+            ),
         }
 
     @staticmethod
@@ -41,6 +84,16 @@ class OrganonTree:
         if root is None:
             return pathlib.Path.cwd().resolve()
         return pathlib.Path(root).expanduser().resolve()
+
+    def synapses_for_root(self, root: Optional[str | pathlib.Path] = None) -> SynapseGraph:
+        """Route `/tmp` ephemeral probe roots to an isolated DB unless `db_path`/`ORGANON_DB` was explicit."""
+        if not self._explicit_db:
+            r = self.resolve_root(root)
+            if is_ephemeral_probe_path(r):
+                if self._probe_synapses is None:
+                    self._probe_synapses = SynapseGraph(db_path=probe_db_path())
+                return self._probe_synapses
+        return self.synapses
 
     def all_known_leaves(self, root: Optional[str | pathlib.Path] = None) -> List[LeafNode]:
         r = self.resolve_root(root)
@@ -51,16 +104,60 @@ class OrganonTree:
 
     def overview(self, root: Optional[str | pathlib.Path] = None) -> Dict[str, object]:
         r = self.resolve_root(root)
+        syn = self.synapses_for_root(r)
         counts = {
             branch: len(prov.list_leaves(r))  # type: ignore[attr-defined]
             for branch, prov in self.providers.items()
         }
+        mounts = load_mounts(
+            root=r,
+            home=self.home,
+            mounts_path=self.mounts_path,
+            include_global=self.include_global_mounts,
+        )
         return {
             "root": str(r),
             "branches": counts,
             "total_leaves": sum(counts.values()),
-            "synapse_edges": self.synapses.count_edges(),
+            "synapse_edges": syn.count_edges(),
+            "mounts": len(mounts),
+            "probe_isolated": syn is not self.synapses,
         }
+
+    def prune_with_context(
+        self,
+        min_weight: float = 0.15,
+        max_age_days: float = 14.0,
+        session_prefix: Optional[str] = None,
+        prune_orphans: bool = False,
+        root: Optional[str | pathlib.Path] = None,
+    ) -> Dict[str, int]:
+        syn = self.synapses_for_root(root)
+        valid_uris: Optional[Set[str]] = None
+        if prune_orphans:
+            r = self.resolve_root(root)
+            known = {lf.uri for lf in self.all_known_leaves(r)}
+            # Also collect section-level doc:// URIs for accurate #heading matching
+            doc_prov = self.providers.get("doc")
+            if doc_prov is not None and hasattr(doc_prov, "_iter_entries"):
+                for rel_key, fp in doc_prov._iter_entries(r):  # type: ignore[attr-defined]
+                    for sec_node, _ in doc_prov._split_sections_by_key(rel_key, fp):  # type: ignore[attr-defined]
+                        known.add(sec_node.uri)
+            if root is None:
+                # Without explicit --root, preserve repo-relative URIs that might belong to other repos
+                with syn._connect() as conn:
+                    rows = conn.execute("SELECT source_uri, target_uri FROM synapses").fetchall()
+                for row in rows:
+                    for u in (str(row["source_uri"]), str(row["target_uri"])):
+                        if not u.startswith(GLOBAL_DETERMINISTIC_PREFIXES):
+                            known.add(u)
+            valid_uris = known
+        return syn.prune(
+            min_weight=min_weight,
+            max_activation_age_days=max_age_days,
+            session_prefix=session_prefix,
+            valid_uris=valid_uris,
+        )
 
     def search(
         self,
@@ -108,12 +205,13 @@ class OrganonTree:
 
         node, payload = res
         canonical_uri = node.uri
+        syn = self.synapses_for_root(r)
 
         if record_hebbian:
-            self.synapses.record_activation(session_id, canonical_uri)
+            syn.record_activation(session_id, canonical_uri)
 
         known = self.all_known_leaves(r)
-        all_edges = self.synapses.spread(
+        all_edges = syn.spread(
             canonical_uri,
             content=payload,
             known_leaves=known,
@@ -125,7 +223,14 @@ class OrganonTree:
         antibody_map: Dict[str, SynapseEdge] = {
             e.target_uri: e for e in all_edges if e.kind == "antibody"
         }
-        for ab in scan_retro_antibodies(r, f"{canonical_uri}\n{payload}", limit=3):
+        for ab in scan_retro_antibodies(
+            r,
+            f"{canonical_uri}\n{payload}",
+            limit=3,
+            home=self.home,
+            mounts_path=self.mounts_path,
+            include_global_mounts=self.include_global_mounts,
+        ):
             if ab.target_uri != canonical_uri and ab.target_uri not in antibody_map:
                 antibody_map[ab.target_uri] = ab
         antibodies = sorted(antibody_map.values(), key=lambda e: e.weight, reverse=True)[:3]

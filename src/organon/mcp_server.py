@@ -18,7 +18,7 @@ from .tree import OrganonTree
 MCP_TOOLS = [
     {
         "name": "organon_tree",
-        "description": "L0 cortical tree overview: inspect branch leaf counts (skill/doc/rule/mcp/memory) and lateral synapse count.",
+        "description": "L0 cortical tree overview: inspect branch leaf counts (skill/doc/rule/mcp/memory), mounts, and lateral synapse count.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -46,7 +46,7 @@ MCP_TOOLS = [
     },
     {
         "name": "organon_activate",
-        "description": "L2 activate a leaf by URI (e.g. skill://..., doc://...#heading, rule://..., mcp://..., memory://bootstrap), fire Hebbian co-activation, and return content plus lateral synapses & immune antibodies.",
+        "description": "L2 activate a leaf by URI (e.g. skill://..., doc://...#heading, doc://mount/<alias>/..., rule://..., mcp://..., memory://...), fire Hebbian co-activation, and return content plus lateral synapses & immune antibodies.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -87,11 +87,14 @@ MCP_TOOLS = [
     },
     {
         "name": "organon_prune",
-        "description": "Human-body sleep consolidation: prune decayed weak Hebbian synapses while preserving immune antibodies.",
+        "description": "Human-body sleep consolidation: prune decayed weak Hebbian synapses, probe sessions, or dead orphan URIs while preserving immune antibodies.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "min_weight": {"type": "number", "description": "Minimum decayed weight to keep (default 0.15)."},
+                "session": {"type": "string", "description": "Optional session ID or prefix to clean up probe activations."},
+                "prune_orphans": {"type": "boolean", "description": "Set true to remove non-antibody synapses pointing to deleted leaves."},
+                "root": {"type": "string", "description": "Optional repository root path when pruning repo orphans."},
             },
         },
     },
@@ -208,7 +211,11 @@ def handle_rpc_request(
 
         if tool_name == "organon_tree":
             ov = tree.overview(root=root)
-            lines = [f"Organon Context Tree ({ov['root']}) — {ov['total_leaves']} leaves, {ov['synapse_edges']} persisted synapses"]
+            iso_tag = " [probe-isolated DB]" if ov.get("probe_isolated") else ""
+            lines = [
+                f"Organon Context Tree ({ov['root']}) — {ov['total_leaves']} leaves, "
+                f"{ov['mounts']} mount(s), {ov['synapse_edges']} persisted synapses{iso_tag}"
+            ]
             for br, cnt in ov["branches"].items():  # type: ignore[union-attr]
                 lines.append(f"- `{br}://` : {cnt} leaves")
             text = "\n".join(lines)
@@ -234,18 +241,19 @@ def handle_rpc_request(
             do_disconnect = bool(args.get("disconnect"))
             reason = str(args.get("reason") or "explicit synapse")
             guard = str(args.get("guard") or "")
+            syn = tree.synapses_for_root(root)
             if uri and connect_to:
                 if do_disconnect:
-                    removed = tree.synapses.disconnect(str(uri), str(connect_to))
+                    removed = syn.disconnect(str(uri), str(connect_to))
                     text = f"Disconnected `{uri}` <-> `{connect_to}` (removed {removed} edge(s))"
                 elif edge_kind == "antibody":
-                    tree.synapses.add_antibody(str(uri), str(connect_to), hazard=reason, guard=guard)
+                    syn.add_antibody(str(uri), str(connect_to), hazard=reason, guard=guard)
                     text = f"Registered immune antibody: `{uri}` -> `{connect_to}` ({reason})"
                 else:
-                    tree.synapses.connect(str(uri), str(connect_to), reason=reason)
+                    syn.connect(str(uri), str(connect_to), reason=reason)
                     text = f"Wired bidirectional synapse: `{uri}` <-> `{connect_to}` ({reason})"
             elif uri:
-                edges = tree.synapses.spread(str(uri), known_leaves=tree.all_known_leaves(root), top_k=10)
+                edges = syn.spread(str(uri), known_leaves=tree.all_known_leaves(root), top_k=10)
                 lines = [f"Synapses for `{uri}` ({len(edges)}):"]
                 for e in edges:
                     lines.append(f"- `{e.target_uri}` (weight={e.weight:.2f}, {e.kind}: {e.reason})")
@@ -267,9 +275,17 @@ def handle_rpc_request(
                 text = brief if brief is not None else f"Error: unknown role '{role_name}'."
         elif tool_name == "organon_prune":
             min_w = float(args.get("min_weight") if args.get("min_weight") is not None else 0.15)
-            stats = tree.synapses.prune(min_weight=min_w)
+            sess_pref = str(args["session"]) if args.get("session") else None
+            do_orphans = bool(args.get("prune_orphans"))
+            stats = tree.prune_with_context(
+                min_weight=min_w,
+                session_prefix=sess_pref,
+                prune_orphans=do_orphans,
+                root=root,
+            )
             text = (
-                f"Sleep consolidation complete: pruned_synapses={stats['pruned_synapses']}, "
+                f"Sleep consolidation complete: pruned_synapses={stats['pruned_synapses']} "
+                f"(orphans={stats['pruned_orphans']}), "
                 f"pruned_activations={stats['pruned_activations']}, remaining={stats['remaining_synapses']}"
             )
         elif tool_name == "organon_distill":

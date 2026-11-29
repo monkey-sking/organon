@@ -225,7 +225,14 @@ def render_role_brief(tree: OrganonTree, role_name: str, root: Optional[str | pa
         for gate in reflex_gates:
             lines.append(f"- `{gate}`")
 
-    antibodies = scan_retro_antibodies(r, f"{profile.title} {profile.domain_keywords}", limit=3)
+    antibodies = scan_retro_antibodies(
+        r,
+        f"{profile.title} {profile.domain_keywords}",
+        limit=3,
+        home=tree.home,
+        mounts_path=tree.mounts_path,
+        include_global_mounts=tree.include_global_mounts,
+    )
     if antibodies:
         lines.extend(["", "## 3. 🛡️ Immune Antibodies (historical pitfalls in this domain)"])
         for ab in antibodies:

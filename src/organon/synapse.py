@@ -31,11 +31,34 @@ CONCEPT_STOPWORDS = {
 }
 
 
-def default_db_path() -> pathlib.Path:
+def default_db_path(home: Optional[pathlib.Path] = None) -> pathlib.Path:
     env_db = os.environ.get("ORGANON_DB")
     if env_db:
         return pathlib.Path(env_db).expanduser().resolve()
-    return pathlib.Path.home() / ".config" / "organon" / "synapses.db"
+    base = home or pathlib.Path.home()
+    return base / ".config" / "organon" / "synapses.db"
+
+
+def probe_db_path() -> pathlib.Path:
+    return pathlib.Path(tempfile.gettempdir()) / "organon-probe-synapses.db"
+
+
+def is_ephemeral_probe_path(root: pathlib.Path) -> bool:
+    """Return True if `root` sits inside `/tmp`, `/private/tmp`, or system temp dir."""
+    try:
+        resolved = root.resolve()
+    except OSError:
+        resolved = root
+    s = resolved.as_posix()
+    if s == "/tmp" or s.startswith("/tmp/") or s == "/private/tmp" or s.startswith("/private/tmp/"):
+        return True
+    try:
+        sys_tmp = pathlib.Path(tempfile.gettempdir()).resolve().as_posix().rstrip("/")
+        if sys_tmp and (s == sys_tmp or s.startswith(sys_tmp + "/")):
+            return True
+    except OSError:
+        pass
+    return False
 
 
 def _decay_factor(last_fired_ts: float, now_ts: float) -> float:
@@ -58,6 +81,17 @@ def _salient_concepts(text: str) -> Set[str]:
         elif len(t) >= 5:
             out.add(t)
     return out
+
+
+def _uri_exists_in_set(uri: str, valid_uris: Set[str]) -> bool:
+    if uri in valid_uris:
+        return True
+    base = uri.split("#", 1)[0]
+    if base in valid_uris:
+        return True
+    if uri.startswith(("memory://search/", "memory://recall/", "immune://")):
+        return True
+    return False
 
 
 def extract_innate_synapses(
@@ -95,7 +129,7 @@ def extract_innate_synapses(
     # 1. Explicit URI references
     for m in URI_REF_RE.findall(content):
         cleaned = m.rstrip(".,;:!?")
-        if cleaned in by_uri:
+        if cleaned in by_uri or cleaned.split("#", 1)[0] in by_uri:
             add_edge(cleaned, 0.90, "explicit URI reference")
 
     # 2. Rule and Doc path references
@@ -144,8 +178,8 @@ def extract_innate_synapses(
 class SynapseGraph:
     """Persistent SQLite lateral synapse store with sandbox-safe fallback & decay."""
 
-    def __init__(self, db_path: Optional[pathlib.Path] = None) -> None:
-        self.db_path = pathlib.Path(db_path) if db_path else default_db_path()
+    def __init__(self, db_path: Optional[pathlib.Path] = None, home: Optional[pathlib.Path] = None) -> None:
+        self.db_path = pathlib.Path(db_path) if db_path else default_db_path(home=home)
         self.fallback_used = False
         self._init_schema_with_fallback()
 
@@ -365,15 +399,47 @@ class SynapseGraph:
         min_weight: float = 0.15,
         max_activation_age_days: float = 14.0,
         now: Optional[float] = None,
+        session_prefix: Optional[str] = None,
+        valid_uris: Optional[Set[str]] = None,
     ) -> Dict[str, int]:
-        """Sleep consolidation: prune decayed Hebbian edges & stale activation logs."""
+        """Sleep consolidation: prune decayed Hebbian edges, probe sessions, & orphan URIs (preserving antibodies)."""
         ts = float(now if now is not None else time.time())
         act_cutoff = ts - max_activation_age_days * 86400.0
 
         def _op(conn: sqlite3.Connection) -> Dict[str, int]:
-            cur_act = conn.execute("DELETE FROM activations WHERE fired_ts < ?", (act_cutoff,))
-            pruned_activations = cur_act.rowcount if cur_act.rowcount is not None else 0
+            pruned_activations = 0
             pruned_synapses = 0
+            pruned_orphans = 0
+
+            if session_prefix:
+                like_pat = f"{session_prefix}%"
+                sess_uris = [
+                    str(r["uri"])
+                    for r in conn.execute(
+                        "SELECT DISTINCT uri FROM activations WHERE session_id = ? OR session_id LIKE ?",
+                        (session_prefix, like_pat),
+                    ).fetchall()
+                ]
+                cur_s = conn.execute(
+                    "DELETE FROM activations WHERE session_id = ? OR session_id LIKE ?",
+                    (session_prefix, like_pat),
+                )
+                pruned_activations += cur_s.rowcount if cur_s.rowcount is not None else 0
+                if len(sess_uris) >= 2:
+                    placeholders = ",".join("?" for _ in sess_uris)
+                    cur_e = conn.execute(
+                        f"""
+                        DELETE FROM synapses
+                        WHERE kind = 'hebbian' AND coactivations <= 1
+                          AND source_uri IN ({placeholders})
+                          AND target_uri IN ({placeholders})
+                        """,
+                        (*sess_uris, *sess_uris),
+                    )
+                    pruned_synapses += cur_e.rowcount if cur_e.rowcount is not None else 0
+
+            cur_act = conn.execute("DELETE FROM activations WHERE fired_ts < ?", (act_cutoff,))
+            pruned_activations += cur_act.rowcount if cur_act.rowcount is not None else 0
 
             rows = conn.execute(
                 "SELECT source_uri, target_uri, base_weight, last_fired_ts FROM synapses WHERE kind = 'hebbian'"
@@ -387,10 +453,26 @@ class SynapseGraph:
                     )
                     pruned_synapses += 1
 
+            if valid_uris is not None:
+                cand_rows = conn.execute(
+                    "SELECT source_uri, target_uri FROM synapses WHERE kind != 'antibody'"
+                ).fetchall()
+                for r in cand_rows:
+                    s_u = str(r["source_uri"])
+                    t_u = str(r["target_uri"])
+                    if not _uri_exists_in_set(s_u, valid_uris) or not _uri_exists_in_set(t_u, valid_uris):
+                        conn.execute(
+                            "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
+                            (s_u, t_u),
+                        )
+                        pruned_orphans += 1
+                        pruned_synapses += 1
+
             row_rem = conn.execute("SELECT COUNT(*) AS cnt FROM synapses").fetchone()
             remaining = int(row_rem["cnt"]) if row_rem else 0
             return {
                 "pruned_synapses": pruned_synapses,
+                "pruned_orphans": pruned_orphans,
                 "pruned_activations": pruned_activations,
                 "remaining_synapses": remaining,
             }

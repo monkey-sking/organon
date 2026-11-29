@@ -1,4 +1,4 @@
-"""Docs branch provider (doc://<rel_path>[#<heading>])."""
+"""Docs branch provider (doc://<rel_path>[#<heading>] & doc://mount/<alias>/<rel_path>[#<heading>])."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import re
 from typing import List, Optional, Tuple
 
 from ..models import LeafNode
+from ..mounts import MountSpec, load_mounts, mounts_for_branch, safe_rel_subpath, walk_markdown_files
 from .text_utils import score_text, tokenize_query
 
 DOC_ROOT_NAMES = (
@@ -41,6 +42,8 @@ EXCLUDED_DIRS = {
     ".agents",
     ".claude",
     ".gemini",
+    ".obsidian",
+    ".trash",
 }
 # Note: AGENTS.md / CLAUDE.md / GEMINI.md / CODEBUDDY.md / CURSOR.md live canonically in rule://
 TOP_LEVEL_DOCS = (
@@ -62,9 +65,28 @@ MAX_SECTION_LINES = 200
 class DocsProvider:
     branch = "doc"
 
+    def __init__(
+        self,
+        home: Optional[pathlib.Path] = None,
+        mounts_path: Optional[pathlib.Path] = None,
+        include_global_mounts: bool = True,
+    ) -> None:
+        self.home = home
+        self.mounts_path = mounts_path
+        self.include_global_mounts = include_global_mounts
+
+    def _doc_mounts(self, root: Optional[pathlib.Path]) -> List[MountSpec]:
+        all_m = load_mounts(
+            root=root,
+            home=self.home,
+            mounts_path=self.mounts_path,
+            include_global=self.include_global_mounts,
+        )
+        return mounts_for_branch(all_m, "doc")
+
     def _iter_doc_roots(self, root: pathlib.Path) -> List[pathlib.Path]:
         wanted_dirs = {n.lower() for n in DOC_ROOT_NAMES}
-        mono_Names = {n.lower() for n in MONOREPO_CONTAINERS}
+        mono_names = {n.lower() for n in MONOREPO_CONTAINERS}
         doc_roots: List[pathlib.Path] = []
         try:
             root_entries = sorted(root.iterdir(), key=lambda p: p.name)
@@ -77,7 +99,7 @@ class DocsProvider:
             low = entry.name.lower()
             if low in wanted_dirs:
                 doc_roots.append(entry)
-            elif low in mono_Names:
+            elif low in mono_names:
                 try:
                     pkgs = sorted(entry.iterdir(), key=lambda p: p.name)
                 except OSError:
@@ -94,34 +116,32 @@ class DocsProvider:
                             doc_roots.append(sub)
         return doc_roots
 
-    def _iter_files(self, root: pathlib.Path) -> List[pathlib.Path]:
-        files: List[pathlib.Path] = []
+    def _iter_entries(self, root: Optional[pathlib.Path]) -> List[Tuple[str, pathlib.Path]]:
+        """Yield `(uri_rel_key, file_path)` across repo docs (following symlinks safely) + mounted doc/retro dirs."""
+        entries: List[Tuple[str, pathlib.Path]] = []
         seen_inodes: set[tuple[int, int]] = set()
         wanted_top = {n.lower() for n in TOP_LEVEL_DOCS}
 
-        try:
-            root_entries = sorted(root.iterdir(), key=lambda p: p.name)
-        except OSError:
-            return files
+        if root is not None and root.is_dir():
+            try:
+                root_entries = sorted(root.iterdir(), key=lambda p: p.name)
+            except OSError:
+                root_entries = []
 
-        for p in root_entries:
-            if p.is_file() and p.name.lower() in wanted_top:
-                try:
-                    st = p.stat()
-                except OSError:
-                    continue
-                key = (st.st_dev, st.st_ino)
-                if key not in seen_inodes:
-                    seen_inodes.add(key)
-                    files.append(p)
-
-        for docs_dir in self._iter_doc_roots(root):
-            for dirpath, dirnames, filenames in os.walk(docs_dir):
-                dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
-                for fn in sorted(filenames):
-                    if not fn.lower().endswith((".md", ".markdown")):
+            for p in root_entries:
+                if p.is_file() and p.name.lower() in wanted_top:
+                    try:
+                        st = p.stat()
+                    except OSError:
                         continue
-                    fp = pathlib.Path(dirpath) / fn
+                    key = (st.st_dev, st.st_ino)
+                    if key not in seen_inodes:
+                        seen_inodes.add(key)
+                        entries.append((p.relative_to(root).as_posix(), p))
+
+            for docs_dir in self._iter_doc_roots(root):
+                dir_prefix = docs_dir.relative_to(root).as_posix()
+                for sub_rel, fp in walk_markdown_files(docs_dir, EXCLUDED_DIRS):
                     try:
                         st = fp.stat()
                     except OSError:
@@ -129,11 +149,35 @@ class DocsProvider:
                     key = (st.st_dev, st.st_ino)
                     if key not in seen_inodes:
                         seen_inodes.add(key)
-                        files.append(fp)
-        return files
+                        entries.append((f"{dir_prefix}/{sub_rel}", fp))
 
-    def _split_sections(self, root: pathlib.Path, file_path: pathlib.Path) -> List[Tuple[LeafNode, str]]:
-        rel_path = file_path.relative_to(root).as_posix()
+        for m in self._doc_mounts(root):
+            if m.path.is_file():
+                try:
+                    st = m.path.stat()
+                except OSError:
+                    continue
+                key = (st.st_dev, st.st_ino)
+                if key not in seen_inodes:
+                    seen_inodes.add(key)
+                    entries.append((f"mount/{m.alias}/{m.path.name}", m.path))
+            elif m.path.is_dir():
+                for sub_rel, fp in walk_markdown_files(m.path, EXCLUDED_DIRS):
+                    try:
+                        st = fp.stat()
+                    except OSError:
+                        continue
+                    key = (st.st_dev, st.st_ino)
+                    if key not in seen_inodes:
+                        seen_inodes.add(key)
+                        entries.append((f"mount/{m.alias}/{sub_rel}", fp))
+        return entries
+
+    def _iter_files(self, root: pathlib.Path) -> List[pathlib.Path]:
+        """Backward-compatible repo file iterator (excludes external mounts for repo-only bloat counts)."""
+        return [fp for key, fp in self._iter_entries(root) if not key.startswith("mount/")]
+
+    def _split_sections_by_key(self, rel_key: str, file_path: pathlib.Path) -> List[Tuple[LeafNode, str]]:
         try:
             lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
@@ -167,11 +211,11 @@ class DocsProvider:
         if not headings:
             body = "\n".join(lines)
             node = LeafNode(
-                uri=f"doc://{rel_path}",
+                uri=f"doc://{rel_key}",
                 branch=self.branch,
                 title=doc_title,
                 summary=body[:180].replace("\n", " "),
-                path=rel_path,
+                path=rel_key,
                 start_line=1,
                 end_line=max(1, len(lines)),
             )
@@ -183,23 +227,24 @@ class DocsProvider:
             sec_text = "\n".join(lines[start_ln - 1 : end_ln])
             preview_lines = [ln.strip() for ln in sec_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
             node = LeafNode(
-                uri=f"doc://{rel_path}#{heading}",
+                uri=f"doc://{rel_key}#{heading}",
                 branch=self.branch,
                 title=f"{doc_title} :: {heading}",
                 summary=" ".join(preview_lines)[:180],
-                path=rel_path,
+                path=rel_key,
                 start_line=start_ln,
                 end_line=end_ln,
             )
             sections.append((node, sec_text))
         return sections
 
+    def _split_sections(self, root: pathlib.Path, file_path: pathlib.Path) -> List[Tuple[LeafNode, str]]:
+        rel_path = file_path.relative_to(root).as_posix()
+        return self._split_sections_by_key(rel_path, file_path)
+
     def list_leaves(self, root: Optional[pathlib.Path] = None) -> List[LeafNode]:
-        if root is None or not root.is_dir():
-            return []
         leaves: List[LeafNode] = []
-        for fp in self._iter_files(root):
-            rel = fp.relative_to(root).as_posix()
+        for rel_key, fp in self._iter_entries(root):
             title = fp.stem
             try:
                 with fp.open("r", encoding="utf-8", errors="replace") as f:
@@ -213,16 +258,14 @@ class DocsProvider:
                             break
             except OSError:
                 pass
-            leaves.append(LeafNode(uri=f"doc://{rel}", branch=self.branch, title=title, summary=rel, path=rel))
+            leaves.append(LeafNode(uri=f"doc://{rel_key}", branch=self.branch, title=title, summary=rel_key, path=rel_key))
         return leaves
 
     def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
-        if root is None or not root.is_dir():
-            return []
         terms, cjk_chars, phrase = tokenize_query(query)
         scored: List[Tuple[int, LeafNode]] = []
-        for fp in self._iter_files(root):
-            for node, sec_text in self._split_sections(root, fp):
+        for rel_key, fp in self._iter_entries(root):
+            for node, sec_text in self._split_sections_by_key(rel_key, fp):
                 heading = node.uri.split("#", 1)[1] if "#" in node.uri else ""
                 s = score_text(terms, cjk_chars, phrase, f"{node.path} {node.title}", sec_text, heading=heading)
                 if s > 0:
@@ -230,26 +273,46 @@ class DocsProvider:
         scored.sort(key=lambda item: item[0], reverse=True)
         return scored[:limit]
 
+    def _resolve_target_file(self, rel_key: str, root: Optional[pathlib.Path]) -> Optional[pathlib.Path]:
+        if rel_key.startswith("mount/"):
+            rest = rel_key[len("mount/") :]
+            if "/" not in rest:
+                alias, sub_rel = rest, ""
+            else:
+                alias, sub_rel = rest.split("/", 1)
+            matched = [m for m in self._doc_mounts(root) if m.alias == alias]
+            if not matched:
+                return None
+            m = matched[0]
+            if m.path.is_file():
+                if not sub_rel or sub_rel == m.path.name:
+                    return m.path
+                return None
+            cand = safe_rel_subpath(m.path, sub_rel)
+            if cand is not None and cand.is_file() and cand.name.lower().endswith((".md", ".markdown")):
+                return cand
+            return None
+
+        if root is None:
+            return None
+        cand = safe_rel_subpath(root, rel_key)
+        if cand is None or not cand.is_file() or not cand.name.lower().endswith((".md", ".markdown")):
+            return None
+        return cand
+
     def activate(
         self,
         target: str,
         root: Optional[pathlib.Path] = None,
         offset: int = 1,
     ) -> Optional[Tuple[LeafNode, str]]:
-        if root is None:
-            return None
-        root_resolved = root.resolve()
         if "#" in target:
-            rel_path, heading_q = target.split("#", 1)
+            rel_key, heading_q = target.split("#", 1)
         else:
-            rel_path, heading_q = target, None
+            rel_key, heading_q = target, None
 
-        file_path = (root_resolved / rel_path).resolve()
-        try:
-            file_path.relative_to(root_resolved)
-        except ValueError:
-            return None
-        if not file_path.is_file():
+        file_path = self._resolve_target_file(rel_key, root)
+        if file_path is None:
             return None
 
         lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -257,7 +320,7 @@ class DocsProvider:
         rel_offset = max(1, int(offset))
 
         if heading_q:
-            sections = self._split_sections(root_resolved, file_path)
+            sections = self._split_sections_by_key(rel_key, file_path)
             ql = heading_q.strip().lower()
             exact = [pair for pair in sections if pair[0].uri.split("#", 1)[-1].lower() == ql]
             partial = [pair for pair in sections if ql in pair[0].uri.split("#", 1)[-1].lower()]
@@ -275,17 +338,17 @@ class DocsProvider:
             s_ln = min(max(1, total), rel_offset)
             e_ln = min(total, s_ln + MAX_SECTION_LINES - 1)
             node = LeafNode(
-                uri=f"doc://{rel_path}",
+                uri=f"doc://{rel_key}",
                 branch=self.branch,
                 title=file_path.stem,
-                summary=rel_path,
-                path=rel_path,
+                summary=rel_key,
+                path=rel_key,
                 start_line=s_ln,
                 end_line=e_ln,
             )
 
         numbered = "\n".join(f"L{ln}: {lines[ln - 1]}" for ln in range(s_ln, e_ln + 1)) if total > 0 else ""
-        header = f"# {rel_path} (L{s_ln}-L{e_ln} of {total})"
+        header = f"# {rel_key} (L{s_ln}-L{e_ln} of {total})"
         body = f"{header}\n\n{numbered}"
         if e_ln < target_end:
             next_offset = (e_ln - base_start) + 2

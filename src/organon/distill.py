@@ -5,68 +5,36 @@ Ladder: 信息 (Raw) -> 知识 (Docs/Retros) -> 技能 (Skills/Guards) -> 思维
 
 from __future__ import annotations
 
-import os
 import pathlib
 from typing import Dict, List, Optional
 
-from .immune import (
-    DOC_ROOT_NAMES,
-    EXCLUDED_DIRS,
-    GUARD_RE,
-    RETRO_FILE_RE,
-    _extract_retro_summary,
-)
+from .immune import GUARD_RE, _extract_retro_summary, iter_retro_candidates
 from .roles import PROBLEM_LAYERS, load_roles
 from .tree import OrganonTree
 
 
-def _scan_retros_for_distill(root: pathlib.Path) -> Dict[str, List[Dict[str, str]]]:
+def _scan_retros_for_distill(tree: OrganonTree, root: pathlib.Path) -> Dict[str, List[Dict[str, str]]]:
     guarded: List[Dict[str, str]] = []
     unguarded: List[Dict[str, str]] = []
-    seen_inodes: set[tuple[int, int]] = set()
-    wanted_dirs = {n.lower() for n in DOC_ROOT_NAMES}
 
-    try:
-        doc_dirs = sorted(
-            (p for p in root.iterdir() if p.is_dir() and p.name.lower() in wanted_dirs),
-            key=lambda p: p.name,
-        )
-    except OSError:
-        doc_dirs = []
-
-    for docs_dir in doc_dirs:
-        for dirpath, dirnames, filenames in os.walk(docs_dir):
-            dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
-            for fn in sorted(filenames):
-                if not RETRO_FILE_RE.match(fn):
-                    continue
-                fp = pathlib.Path(dirpath) / fn
-                try:
-                    st = fp.stat()
-                except OSError:
-                    continue
-                key = (st.st_dev, st.st_ino)
-                if key in seen_inodes:
-                    continue
-                seen_inodes.add(key)
-
-                try:
-                    text = fp.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-                rel = fp.relative_to(root).as_posix()
-                title, guards, hazard = _extract_retro_summary(text, fp.stem)
-                all_guards = GUARD_RE.findall(text)
-                entry = {
-                    "uri": f"doc://{rel}",
-                    "title": title,
-                    "hazard": hazard,
-                    "guards": ", ".join(guards),
-                }
-                if all_guards:
-                    guarded.append(entry)
-                else:
-                    unguarded.append(entry)
+    for doc_uri, fp, text in iter_retro_candidates(
+        root,
+        home=tree.home,
+        mounts_path=tree.mounts_path,
+        include_global_mounts=tree.include_global_mounts,
+    ):
+        title, guards, hazard = _extract_retro_summary(text, fp.stem)
+        all_guards = GUARD_RE.findall(text)
+        entry = {
+            "uri": doc_uri,
+            "title": title,
+            "hazard": hazard,
+            "guards": ", ".join(guards),
+        }
+        if all_guards:
+            guarded.append(entry)
+        else:
+            unguarded.append(entry)
     return {"guarded": guarded, "unguarded": unguarded}
 
 
@@ -99,7 +67,7 @@ def analyze_distillation(tree: OrganonTree, root: Optional[str | pathlib.Path] =
     ov = tree.overview(r)
     branches: Dict[str, int] = ov["branches"]  # type: ignore[assignment]
     roles = load_roles(r)
-    retros = _scan_retros_for_distill(r)
+    retros = _scan_retros_for_distill(tree, r)
     hebbian_candidates = tree.synapses.top_hebbian_edges(min_coactivations=2, limit=8)
     amh_corrections = _scan_amh_corrections(tree)
 

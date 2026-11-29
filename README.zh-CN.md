@@ -196,21 +196,28 @@ orgn slim --apply --all --root /path/to/repo
 
 # 4) 随时一键无损回滚至瘦身前原貌
 orgn slim --restore
+
+# 5) 零拷贝直挂外部私有知识库（Obsidian、Mnemon、DSH 规则、全局复盘目录，在任意业务 --root 下自动在线）
+orgn mount add doc vault ~/Obsidian/Vault
+orgn mount add memory mnemon ~/mnemon/hot
+orgn mount add rule dsh ~/.dsh/rules
+orgn mount add retro retros ~/retros/candidates
+orgn mount list
 ```
 
 ### 2. CLI 常用命令（`organon` / 短别名 `orgn`）
 
 ```bash
-# L0：查看任意仓库的树干规模与突触数量
+# L0：查看任意仓库的树干规模、挂载源与突触数量（/tmp 探针目录自动隔离数据库）
 orgn tree --root /path/to/repo
 
-# L1：跨五分支稀疏搜索（支持中英文）
+# L1：跨五分支稀疏搜索（支持中英文，同时召回当前仓库与全局 mount 挂载源）
 orgn search "auth token" --root /path/to/repo
 orgn search "architecture" --branch doc --root /path/to/repo
 
-# L2：激活叶子正文（支持 --offset 分页读取超 200 行章节）+ 强化赫布突触 + 展示关联突触与免疫抗体
+# L2：激活叶子正文（支持外部挂载 doc://mount/...、合法软链及 --offset 分页）+ 触发免疫抗体
 orgn activate "doc://docs/architecture.md#Auth" --root /path/to/repo --session auth-fix
-orgn activate "doc://specs/protocol.md#Handshake" --root /path/to/repo --offset 201
+orgn activate "doc://mount/vault/architecture.md#Sync" --root /path/to/repo
 
 # 显式建立、查看或解绑业务突触与免疫抗体
 orgn synapses "doc://docs/api.md" --connect "rule://AGENTS.md" --reason "API contract rule"
@@ -224,8 +231,9 @@ orgn role builder --root /path/to/repo
 # 知识向上蒸馏审计（只读体检：识别待升级为门禁的复盘 + 高频共激活突触）
 orgn distill --root /path/to/repo
 
-# 人体夜间睡眠修剪（清理 14 天以上过期赫布边，保留免疫抗体）
+# 人体夜间睡眠修剪（清理过期赫布边、按会话清理探针残留、回收已删死边，永久保留抗体）
 orgn prune --min-weight 0.15 --max-age-days 14
+orgn prune --session probe- --prune-orphans --root /path/to/repo
 ```
 
 ### 3. 单入口接入任意 MCP 宿主（`organon serve`）

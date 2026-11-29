@@ -196,21 +196,28 @@ orgn slim --apply --all --root /path/to/repo
 
 # 4) Instant byte-for-byte rollback anytime
 orgn slim --restore
+
+# 5) Zero-copy external knowledge mounts (Obsidian vaults, Mnemon, DSH rules, global retros — online in every --root)
+orgn mount add doc vault ~/Obsidian/Vault
+orgn mount add memory mnemon ~/mnemon/hot
+orgn mount add rule dsh ~/.dsh/rules
+orgn mount add retro retros ~/retros/candidates
+orgn mount list
 ```
 
 ### 2. Common CLI Commands (`organon` / short alias `orgn`)
 
 ```bash
-# L0: Inspect cortical tree leaf counts & persisted synapses for any repo
+# L0: Inspect cortical tree leaf counts, mounts & persisted synapses (/tmp probe roots auto-isolated)
 orgn tree --root /path/to/repo
 
-# L1: Sparse search across all 5 branches (supports English & Chinese)
+# L1: Sparse search across all 5 branches (searches both active --root and global mounts)
 orgn search "auth token" --root /path/to/repo
 orgn search "architecture" --branch doc --root /path/to/repo
 
-# L2: Activate a bounded leaf section (supports --offset pagination) + surface synapses & antibodies
+# L2: Activate a bounded leaf section (supports doc://mount/..., symlinks & --offset pagination)
 orgn activate "doc://docs/architecture.md#Auth" --root /path/to/repo --session auth-fix
-orgn activate "doc://specs/protocol.md#Handshake" --root /path/to/repo --offset 201
+orgn activate "doc://mount/vault/architecture.md#Sync" --root /path/to/repo
 
 # Explicitly wire, inspect, or disconnect domain synapses & immune antibodies
 orgn synapses "doc://docs/api.md" --connect "rule://AGENTS.md" --reason "API contract rule"
@@ -224,8 +231,9 @@ orgn role builder --root /path/to/repo
 # Upward distillation audit (read-only audit of ungated retros & high-frequency co-activated leaf pairs)
 orgn distill --root /path/to/repo
 
-# Offline sleep consolidation (prune decayed Hebbian edges older than 14 days; keep antibodies)
+# Offline sleep consolidation (prune decayed Hebbian edges, probe sessions, or dead orphan URIs; keep antibodies)
 orgn prune --min-weight 0.15 --max-age-days 14
+orgn prune --session probe- --prune-orphans --root /path/to/repo
 ```
 
 ### 3. Single-Entry MCP Host Connection (`organon serve`)

@@ -1,15 +1,15 @@
-"""Human-body immune layer: extract protective antibodies from retros/postmortems."""
+"""Human-body immune layer: extract protective antibodies from retros/postmortems & mounted retro dirs."""
 
 from __future__ import annotations
 
 import json
-import os
 import pathlib
 import re
 from typing import List, Optional, Tuple
 
 from .models import SynapseEdge
-from .providers.text_utils import score_text, tokenize_query
+from .mounts import load_mounts, walk_markdown_files
+from .providers.text_utils import parse_frontmatter, score_text, tokenize_query
 
 DOC_ROOT_NAMES = (
     "Docs",
@@ -20,10 +20,37 @@ DOC_ROOT_NAMES = (
     "rfcs",
     "adr",
     "adrs",
+    "retro",
+    "retros",
     "postmortems",
     "incidents",
 )
-EXCLUDED_DIRS = {"Archive", "archive", "archives", "deprecated", "legacy", "old", "05-归档", ".git", "node_modules", ".build"}
+RETRO_DIR_NAMES = {
+    "retro",
+    "retros",
+    "postmortem",
+    "postmortems",
+    "incident",
+    "incidents",
+    "pitfall",
+    "pitfalls",
+    "复盘",
+    "事故",
+}
+EXCLUDED_DIRS = {
+    "Archive",
+    "archive",
+    "archives",
+    "deprecated",
+    "legacy",
+    "old",
+    "05-归档",
+    ".git",
+    "node_modules",
+    ".build",
+    ".obsidian",
+    ".trash",
+}
 RETRO_FILE_RE = re.compile(r"^(?:retro|postmortem|incident|pitfall).*\.(?:md|markdown)$", re.IGNORECASE)
 GUARD_RE = re.compile(
     r"(?:[A-Za-z0-9_.\-/]*(?:scripts|Scripts|bin|tools)/[A-Za-z0-9_.\-/]+\.(?:py|sh|js|ts|rb)|"
@@ -45,6 +72,102 @@ MARKER_KEYWORDS = (
     "mechanism",
     "fix",
 )
+RETRO_FRONTMATTER_TYPES = {"retro", "postmortem", "incident", "pitfall", "antibody"}
+
+
+def is_retro_document(rel_posix: str, file_path: pathlib.Path, text: str = "", force_retro: bool = False) -> bool:
+    """Identify a retro/postmortem by mount kind, filename prefix, parent folder name, or frontmatter."""
+    if force_retro:
+        return True
+    if RETRO_FILE_RE.match(file_path.name):
+        return True
+    parts = [p.lower() for p in rel_posix.split("/")[:-1] if p]
+    if any(p in RETRO_DIR_NAMES for p in parts):
+        return True
+    if text.startswith("---"):
+        meta, _ = parse_frontmatter(text[:1000])
+        for key in ("type", "kind", "category"):
+            val = str(meta.get(key) or "").strip().lower()
+            if val in RETRO_FRONTMATTER_TYPES:
+                return True
+    return False
+
+
+def iter_retro_candidates(
+    root: Optional[pathlib.Path],
+    home: Optional[pathlib.Path] = None,
+    mounts_path: Optional[pathlib.Path] = None,
+    include_global_mounts: bool = True,
+) -> List[Tuple[str, pathlib.Path, str]]:
+    """Yield `(doc_uri, file_path, text)` for all active repo & mounted retro documents."""
+    found: List[Tuple[str, pathlib.Path, str]] = []
+    seen_inodes: set[tuple[int, int]] = set()
+    wanted_dirs = {n.lower() for n in DOC_ROOT_NAMES}
+
+    if root is not None and root.is_dir():
+        try:
+            doc_dirs = sorted(
+                (p for p in root.iterdir() if p.is_dir() and p.name.lower() in wanted_dirs),
+                key=lambda p: p.name,
+            )
+        except OSError:
+            doc_dirs = []
+
+        for docs_dir in doc_dirs:
+            dir_prefix = docs_dir.relative_to(root).as_posix()
+            is_top_retro_dir = docs_dir.name.lower() in RETRO_DIR_NAMES
+            for sub_rel, fp in walk_markdown_files(docs_dir, EXCLUDED_DIRS):
+                try:
+                    st = fp.stat()
+                except OSError:
+                    continue
+                key = (st.st_dev, st.st_ino)
+                if key in seen_inodes:
+                    continue
+                try:
+                    text = fp.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                full_rel = f"{dir_prefix}/{sub_rel}"
+                if not is_retro_document(full_rel, fp, text=text, force_retro=is_top_retro_dir):
+                    continue
+                seen_inodes.add(key)
+                found.append((f"doc://{full_rel}", fp, text))
+
+    mounts = load_mounts(
+        root=root,
+        home=home,
+        mounts_path=mounts_path,
+        include_global=include_global_mounts,
+    )
+    for m in mounts:
+        if m.branch not in ("retro", "doc"):
+            continue
+        force_retro = m.branch == "retro"
+        if m.path.is_file():
+            items = [(m.path.name, m.path)]
+        elif m.path.is_dir():
+            items = walk_markdown_files(m.path, EXCLUDED_DIRS)
+        else:
+            continue
+        for sub_rel, fp in items:
+            try:
+                st = fp.stat()
+            except OSError:
+                continue
+            key = (st.st_dev, st.st_ino)
+            if key in seen_inodes:
+                continue
+            try:
+                text = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if not is_retro_document(sub_rel, fp, text=text, force_retro=force_retro):
+                continue
+            seen_inodes.add(key)
+            found.append((f"doc://mount/{m.alias}/{sub_rel}", fp, text))
+
+    return found
 
 
 def _extract_retro_summary(text: str, fallback_title: str) -> Tuple[str, List[str], str]:
@@ -133,74 +256,52 @@ def scan_retro_antibodies(
     root: Optional[pathlib.Path],
     query_text: str,
     limit: int = 4,
+    home: Optional[pathlib.Path] = None,
+    mounts_path: Optional[pathlib.Path] = None,
+    include_global_mounts: bool = True,
 ) -> List[SynapseEdge]:
-    """Scan active retro/postmortem/incident docs + .agents/antibodies.json."""
-    if root is None:
-        return []
-    root_resolved = root.resolve()
+    """Scan active repo & mounted retro/postmortem/incident docs + .agents/antibodies.json."""
     terms, cjk_chars, phrase = tokenize_query(query_text)
     if not terms and not cjk_chars:
         return []
 
     query_files = {m.lower() for m in SOURCE_FILE_RE.findall(query_text)}
-    scored: List[Tuple[int, SynapseEdge]] = _scan_declarative_antibodies(root_resolved, query_text)
+    scored: List[Tuple[int, SynapseEdge]] = (
+        _scan_declarative_antibodies(root.resolve(), query_text) if root is not None else []
+    )
 
-    seen_inodes: set[tuple[int, int]] = set()
-    wanted_dirs = {n.lower() for n in DOC_ROOT_NAMES}
-    try:
-        doc_dirs = sorted(
-            (p for p in root_resolved.iterdir() if p.is_dir() and p.name.lower() in wanted_dirs),
-            key=lambda p: p.name,
+    root_resolved = root.resolve() if root is not None else None
+    for doc_uri, fp, text in iter_retro_candidates(
+        root_resolved,
+        home=home,
+        mounts_path=mounts_path,
+        include_global_mounts=include_global_mounts,
+    ):
+        title, guards, hazard = _extract_retro_summary(text, fp.stem)
+        s = score_text(terms, cjk_chars, phrase, f"{doc_uri} {title}", text[:3500])
+
+        retro_files = {m.lower() for m in SOURCE_FILE_RE.findall(text)}
+        overlap_files = query_files.intersection(retro_files)
+        if overlap_files:
+            s += 45 * len(overlap_files)
+
+        if s < 35:
+            continue
+
+        guard_label = ", ".join(guards) if guards else "retro-backfill"
+        reason = f"🛡️ {title} | guard: {guard_label}"
+        if hazard:
+            reason = f"{reason} | {hazard[:90]}"
+
+        edge = SynapseEdge(
+            source_uri="immune://retro",
+            target_uri=doc_uri,
+            kind="antibody",
+            weight=round(min(1.8, 1.0 + s / 250.0), 3),
+            coactivations=0,
+            reason=reason,
         )
-    except OSError:
-        doc_dirs = []
-
-    for docs_dir in doc_dirs:
-        for dirpath, dirnames, filenames in os.walk(docs_dir):
-            dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
-            for fn in sorted(filenames):
-                if not RETRO_FILE_RE.match(fn):
-                    continue
-                fp = pathlib.Path(dirpath) / fn
-                try:
-                    st = fp.stat()
-                except OSError:
-                    continue
-                key = (st.st_dev, st.st_ino)
-                if key in seen_inodes:
-                    continue
-                seen_inodes.add(key)
-                try:
-                    text = fp.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-
-                rel_path = fp.relative_to(root_resolved).as_posix()
-                title, guards, hazard = _extract_retro_summary(text, fp.stem)
-                s = score_text(terms, cjk_chars, phrase, f"{rel_path} {title}", text[:3500])
-
-                retro_files = {m.lower() for m in SOURCE_FILE_RE.findall(text)}
-                overlap_files = query_files.intersection(retro_files)
-                if overlap_files:
-                    s += 45 * len(overlap_files)
-
-                if s < 35:
-                    continue
-
-                guard_label = ", ".join(guards) if guards else "retro-backfill"
-                reason = f"🛡️ {title} | guard: {guard_label}"
-                if hazard:
-                    reason = f"{reason} | {hazard[:90]}"
-
-                edge = SynapseEdge(
-                    source_uri="immune://retro",
-                    target_uri=f"doc://{rel_path}",
-                    kind="antibody",
-                    weight=round(min(1.8, 1.0 + s / 250.0), 3),
-                    coactivations=0,
-                    reason=reason,
-                )
-                scored.append((s, edge))
+        scored.append((s, edge))
 
     scored.sort(key=lambda item: item[0], reverse=True)
     return [edge for _, edge in scored[:limit]]
