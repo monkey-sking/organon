@@ -54,6 +54,7 @@ class RoleProfile:
     domain_keywords: str = ""
     allowed_layers: str = ""
     escalate_layers: str = ""
+    mcp_groups: List[str] = field(default_factory=list)
     autonomy: AutonomyPolicy = field(default_factory=AutonomyPolicy)
 
 
@@ -64,6 +65,7 @@ DEFAULT_ROLES: Dict[str, RoleProfile] = {
         authority="builder",
         separation_of_powers="Builder implements within bounded file ownership and cannot self-certify completion; hand off to verifier.",
         domain_keywords="build implementation architecture conventions lint format",
+        mcp_groups=["organon", "git", "memory", "docs", "skill", "context", "exa"],
     ),
     "verifier": RoleProfile(
         name="verifier",
@@ -71,6 +73,7 @@ DEFAULT_ROLES: Dict[str, RoleProfile] = {
         authority="verifier",
         separation_of_powers="Verifier must remain independent from the builder; never certify compile-only changes without runtime/test evidence.",
         domain_keywords="test verification assertion regression e2e coverage",
+        mcp_groups=["organon", "chrome", "browser", "playwright", "git", "memory"],
     ),
     "auditor": RoleProfile(
         name="auditor",
@@ -78,6 +81,7 @@ DEFAULT_ROLES: Dict[str, RoleProfile] = {
         authority="auditor",
         separation_of_powers="Auditor flags security, privacy, dependency, and release blockers objectively; external publish requires human approval.",
         domain_keywords="security privacy secret compliance release dependency license",
+        mcp_groups=["organon", "git", "github", "security", "memory"],
     ),
     "investigator": RoleProfile(
         name="investigator",
@@ -85,8 +89,20 @@ DEFAULT_ROLES: Dict[str, RoleProfile] = {
         authority="investigator",
         separation_of_powers="Investigator traces root cause, writes a failing regression test first, and feeds findings back into retro/antibodies.",
         domain_keywords="root cause postmortem incident retro regression crash",
+        mcp_groups=["organon", "git", "memory", "exa", "chrome", "log"],
     ),
 }
+
+
+def filter_mcp_servers_for_role(role_name: str, server_names: List[str], root: Optional[pathlib.Path] = None) -> List[str]:
+    """Filter MCP server names to a role's curated Tool Group (MCPJungle-style tool scoping)."""
+    roles = load_roles(root or pathlib.Path.cwd())
+    prof = roles.get(role_name)
+    if prof is None or not prof.mcp_groups:
+        return list(server_names)
+    kws = [k.lower() for k in prof.mcp_groups]
+    matched = [s for s in server_names if any(k in s.lower() for k in kws)]
+    return matched if matched else list(server_names)
 
 
 def _auto_detect_seeds(tree: OrganonTree, root: pathlib.Path, authority: str) -> List[str]:
@@ -224,6 +240,13 @@ def render_role_brief(tree: OrganonTree, role_name: str, root: Optional[str | pa
         lines.extend(["", "## 2. Spinal Reflex Gates (0-token mandatory checks)"])
         for gate in reflex_gates:
             lines.append(f"- `{gate}`")
+
+    if profile.mcp_groups:
+        all_mcp = [lf.uri.split("://", 1)[1] for lf in tree.all_known_leaves(r) if lf.branch == "mcp"]
+        scoped = filter_mcp_servers_for_role(profile.name, all_mcp, root=r)
+        if scoped:
+            lines.extend(["", "## 2.5. Scoped MCP Tool Group (`mcp_tools(role=...)`)"])
+            lines.append("- " + ", ".join(f"`mcp://{s}`" for s in scoped[:10]))
 
     antibodies = scan_retro_antibodies(
         r,

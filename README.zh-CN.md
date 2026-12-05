@@ -231,6 +231,10 @@ orgn role builder --root /path/to/repo
 # 知识向上蒸馏审计（只读体检：识别待升级为门禁的复盘 + 高频共激活突触）
 orgn distill --root /path/to/repo
 
+# 启动本地零依赖可视化控制台（实时回路 Live Flow · 知识地图 Knowledge Map · 向上蒸馏 Distill，支持中/英与浅色/深色自适应）
+orgn ui --root /path/to/repo
+orgn ui --root /path/to/repo --port 8765 --no-open
+
 # 人体夜间睡眠修剪（清理过期赫布边、按会话清理探针残留、回收已删死边，永久保留抗体）
 orgn prune --min-weight 0.15 --max-age-days 14
 orgn prune --session probe- --prune-orphans --root /path/to/repo

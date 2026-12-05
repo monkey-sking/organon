@@ -231,6 +231,10 @@ orgn role builder --root /path/to/repo
 # Upward distillation audit (read-only audit of ungated retros & high-frequency co-activated leaf pairs)
 orgn distill --root /path/to/repo
 
+# Launch local zero-dependency Context OS web UI (Live Flow · Knowledge Map · Distill, EN/ZH & Light/Dark/Auto)
+orgn ui --root /path/to/repo
+orgn ui --root /path/to/repo --port 8765 --no-open
+
 # Offline sleep consolidation (prune decayed Hebbian edges, probe sessions, or dead orphan URIs; keep antibodies)
 orgn prune --min-weight 0.15 --max-age-days 14
 orgn prune --session probe- --prune-orphans --root /path/to/repo

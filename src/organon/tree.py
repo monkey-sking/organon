@@ -137,14 +137,12 @@ class OrganonTree:
         if prune_orphans:
             r = self.resolve_root(root)
             known = {lf.uri for lf in self.all_known_leaves(r)}
-            # Also collect section-level doc:// URIs for accurate #heading matching
             doc_prov = self.providers.get("doc")
             if doc_prov is not None and hasattr(doc_prov, "_iter_entries"):
                 for rel_key, fp in doc_prov._iter_entries(r):  # type: ignore[attr-defined]
                     for sec_node, _ in doc_prov._split_sections_by_key(rel_key, fp):  # type: ignore[attr-defined]
                         known.add(sec_node.uri)
             if root is None:
-                # Without explicit --root, preserve repo-relative URIs that might belong to other repos
                 with syn._connect() as conn:
                     rows = conn.execute("SELECT source_uri, target_uri FROM synapses").fetchall()
                 for row in rows:
@@ -172,10 +170,31 @@ class OrganonTree:
             if branch and branch in self.providers
             else list(self.providers.values())
         )
-        scored: List[Tuple[int, LeafNode]] = []
+        by_uri: Dict[str, Tuple[int, LeafNode]] = {}
         for prov in targets:
-            scored.extend(prov.search(query, root=r, limit=limit))  # type: ignore[attr-defined]
-        scored.sort(key=lambda item: item[0], reverse=True)
+            for sc, lf in prov.search(query, root=r, limit=limit * 2):  # type: ignore[attr-defined]
+                prev = by_uri.get(lf.uri)
+                if prev is None or sc > prev[0]:
+                    by_uri[lf.uri] = (sc, lf)
+
+        # Blend zero-dependency SQLite FTS5 BM25 scores (supports English + CJK bigrams)
+        try:
+            syn = self.synapses_for_root(r)
+            known = self.all_known_leaves(r)
+            syn.sync_fts_leaves(known)
+            fts_scores = syn.search_fts(query, branch=branch, limit=limit * 2)
+            known_map = {lf.uri: lf for lf in known}
+            for u, bm25_val in fts_scores.items():
+                bonus = int(round(bm25_val * 2.0))
+                if u in by_uri:
+                    prev_sc, lf = by_uri[u]
+                    by_uri[u] = (prev_sc + bonus, lf)
+                elif u in known_map:
+                    by_uri[u] = (bonus, known_map[u])
+        except Exception:
+            pass
+
+        scored = sorted(by_uri.values(), key=lambda item: item[0], reverse=True)
         return scored[:limit]
 
     def activate(
@@ -234,6 +253,54 @@ class OrganonTree:
             if ab.target_uri != canonical_uri and ab.target_uri not in antibody_map:
                 antibody_map[ab.target_uri] = ab
         antibodies = sorted(antibody_map.values(), key=lambda e: e.weight, reverse=True)[:3]
+
+        if record_hebbian:
+            raw_lines = payload.splitlines()
+            snippet_lines = [
+                ln.strip()
+                for ln in raw_lines[1:]
+                if ln.strip() and not ln.strip().startswith(("Path:", "---"))
+            ][:4]
+            syn.record_telemetry_event(
+                kind="activate",
+                session_id=session_id,
+                uri=canonical_uri,
+                root=str(r),
+                bytes_read=len(payload.encode("utf-8")),
+                lines_read=len(raw_lines),
+                payload={
+                    "title": node.title,
+                    "summary": node.summary,
+                    "snippet": "\n".join(snippet_lines)[:260],
+                    "recalled": [
+                        {
+                            "uri": e.target_uri,
+                            "kind": e.kind,
+                            "weight": e.weight,
+                            "coactivations": e.coactivations,
+                            "reason": e.reason,
+                        }
+                        for e in assoc_edges
+                    ],
+                    "antibodies": [
+                        {
+                            "uri": ab.target_uri,
+                            "weight": ab.weight,
+                            "reason": ab.reason,
+                        }
+                        for ab in antibodies
+                    ],
+                    "retrieval_trace": [
+                        {
+                            "uri": e.target_uri,
+                            "channel": e.kind,
+                            "weight": e.weight,
+                            "reason": e.reason,
+                        }
+                        for e in (list(antibodies) + list(assoc_edges))[:6]
+                    ],
+                },
+            )
 
         rendered = payload.rstrip()
         if assoc_edges:

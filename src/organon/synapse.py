@@ -1,7 +1,9 @@
-"""Lateral synapse engine: innate structural links + Hebbian co-activation."""
+"""Lateral synapse engine: innate structural links + Hebbian co-activation & live telemetry."""
 
 from __future__ import annotations
 
+import json
+import math
 import os
 import pathlib
 import re
@@ -9,7 +11,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from .models import LeafNode, SynapseEdge
 from .providers.text_utils import tokenize_query
@@ -176,7 +178,7 @@ def extract_innate_synapses(
 
 
 class SynapseGraph:
-    """Persistent SQLite lateral synapse store with sandbox-safe fallback & decay."""
+    """Persistent SQLite lateral synapse store with sandbox-safe fallback, WAL & telemetry."""
 
     def __init__(self, db_path: Optional[pathlib.Path] = None, home: Optional[pathlib.Path] = None) -> None:
         self.db_path = pathlib.Path(db_path) if db_path else default_db_path(home=home)
@@ -210,6 +212,11 @@ class SynapseGraph:
                 self._create_tables(conn)
 
     def _create_tables(self, conn: sqlite3.Connection) -> None:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.OperationalError:
+            pass
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS synapses (
@@ -220,10 +227,32 @@ class SynapseGraph:
                 coactivations INTEGER NOT NULL DEFAULT 0,
                 last_fired_ts REAL NOT NULL,
                 reason TEXT NOT NULL DEFAULT '',
+                invalid_at REAL NOT NULL DEFAULT 0,
+                invalid_reason TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (source_uri, target_uri)
             )
             """
         )
+        # Bi-temporal migration for existing DBs created before invalid_at
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(synapses)").fetchall()}
+        if "invalid_at" not in cols:
+            conn.execute("ALTER TABLE synapses ADD COLUMN invalid_at REAL NOT NULL DEFAULT 0")
+        if "invalid_reason" not in cols:
+            conn.execute("ALTER TABLE synapses ADD COLUMN invalid_reason TEXT NOT NULL DEFAULT ''")
+        try:
+            conn.execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS leaf_fts USING fts5(
+                    uri UNINDEXED,
+                    branch UNINDEXED,
+                    title,
+                    summary,
+                    tokens
+                )
+                """
+            )
+        except sqlite3.OperationalError:
+            pass
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS activations (
@@ -234,9 +263,25 @@ class SynapseGraph:
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_act_session_ts ON activations(session_id, fired_ts DESC)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS telemetry_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL NOT NULL,
+                kind TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                uri TEXT NOT NULL,
+                root TEXT NOT NULL DEFAULT '',
+                bytes_read INTEGER NOT NULL DEFAULT 0,
+                lines_read INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL DEFAULT '{}'
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON telemetry_events(ts DESC)")
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -253,10 +298,212 @@ class SynapseGraph:
     def count_edges(self) -> int:
         try:
             with self._connect() as conn:
-                row = conn.execute("SELECT COUNT(*) AS cnt FROM synapses").fetchone()
+                row = conn.execute("SELECT COUNT(*) AS cnt FROM synapses WHERE COALESCE(invalid_at, 0) = 0").fetchone()
                 return int(row["cnt"]) if row else 0
         except (sqlite3.OperationalError, OSError):
             return 0
+
+    def all_stored_edges(
+        self,
+        now: Optional[float] = None,
+        min_prune_weight: float = 0.15,
+        include_invalid: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Return persisted edges with live decayed weight, half-life days, and bi-temporal status."""
+        ts = float(now if now is not None else time.time())
+        where_clause = "" if include_invalid else "WHERE COALESCE(invalid_at, 0) = 0"
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    f"SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason, invalid_at, invalid_reason FROM synapses {where_clause}"
+                ).fetchall()
+        except (sqlite3.OperationalError, OSError):
+            return []
+
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            kind = str(r["kind"])
+            base_w = float(r["base_weight"])
+            fired_ts = float(r["last_fired_ts"])
+            age_days = max(0.0, (ts - fired_ts) / 86400.0) if fired_ts > 0 else 0.0
+            if kind in ("antibody", "explicit"):
+                decayed = base_w
+                days_left: Optional[float] = None
+            else:
+                decayed = base_w * _decay_factor(fired_ts, ts)
+                if base_w > min_prune_weight:
+                    total_life = HALF_LIFE_DAYS * math.log2(base_w / min_prune_weight)
+                    days_left = round(max(0.0, total_life - age_days), 1)
+                else:
+                    days_left = 0.0
+            out.append(
+                {
+                    "source_uri": str(r["source_uri"]),
+                    "target_uri": str(r["target_uri"]),
+                    "kind": kind,
+                    "weight": round(decayed, 3),
+                    "base_weight": round(base_w, 3),
+                    "coactivations": int(r["coactivations"]),
+                    "age_days": round(age_days, 1),
+                    "days_left": days_left,
+                    "reason": str(r["reason"]),
+                    "invalid_at": float(r["invalid_at"] or 0.0),
+                    "invalid_reason": str(r["invalid_reason"] or ""),
+                }
+            )
+        return out
+
+    def record_telemetry_event(
+        self,
+        kind: str,
+        session_id: str,
+        uri: str,
+        root: str = "",
+        bytes_read: int = 0,
+        lines_read: int = 0,
+        payload: Optional[Dict[str, Any]] = None,
+        max_keep: int = 1000,
+        now: Optional[float] = None,
+    ) -> None:
+        ts = float(now if now is not None else time.time())
+        blob = json.dumps(payload or {}, ensure_ascii=False)
+
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """
+                INSERT INTO telemetry_events (ts, kind, session_id, uri, root, bytes_read, lines_read, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ts, kind, session_id, uri, root, int(bytes_read), int(lines_read), blob),
+            )
+            conn.execute(
+                "DELETE FROM telemetry_events WHERE id <= (SELECT COALESCE(MAX(id), 0) - ? FROM telemetry_events)",
+                (max_keep,),
+            )
+
+        self._run_write(_op)
+
+    def recent_telemetry_events(self, limit: int = 16) -> List[Dict[str, Any]]:
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, ts, kind, session_id, uri, root, bytes_read, lines_read, payload_json
+                    FROM telemetry_events
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+        except (sqlite3.OperationalError, OSError):
+            return []
+        return self._decode_telemetry_rows(rows)
+
+    def telemetry_events_since(
+        self,
+        since_ts: float,
+        kind: Optional[str] = "activate",
+        limit: int = 300,
+    ) -> List[Dict[str, Any]]:
+        """Return telemetry events with `ts >= since_ts` in chronological order (oldest -> newest)."""
+        try:
+            with self._connect() as conn:
+                if kind:
+                    rows = conn.execute(
+                        """
+                        SELECT id, ts, kind, session_id, uri, root, bytes_read, lines_read, payload_json
+                        FROM telemetry_events
+                        WHERE ts >= ? AND kind = ?
+                        ORDER BY ts ASC, id ASC
+                        LIMIT ?
+                        """,
+                        (float(since_ts), kind, int(limit)),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT id, ts, kind, session_id, uri, root, bytes_read, lines_read, payload_json
+                        FROM telemetry_events
+                        WHERE ts >= ?
+                        ORDER BY ts ASC, id ASC
+                        LIMIT ?
+                        """,
+                        (float(since_ts), int(limit)),
+                    ).fetchall()
+        except (sqlite3.OperationalError, OSError):
+            return []
+        return self._decode_telemetry_rows(rows)
+
+    def activations_since(
+        self,
+        since_ts: float = 0.0,
+        limit: int = 300,
+    ) -> List[Dict[str, Any]]:
+        """Return raw activations with `fired_ts >= since_ts` in chronological order."""
+        try:
+            with self._connect() as conn:
+                if since_ts > 0:
+                    rows = conn.execute(
+                        """
+                        SELECT rowid AS id, fired_ts AS ts, session_id, uri
+                        FROM activations
+                        WHERE fired_ts >= ?
+                        ORDER BY fired_ts ASC, rowid ASC
+                        LIMIT ?
+                        """,
+                        (float(since_ts), int(limit)),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT id, ts, session_id, uri FROM (
+                            SELECT rowid AS id, fired_ts AS ts, session_id, uri
+                            FROM activations
+                            ORDER BY fired_ts DESC, rowid DESC
+                            LIMIT ?
+                        ) ORDER BY ts ASC, id ASC
+                        """,
+                        (int(limit),),
+                    ).fetchall()
+        except (sqlite3.OperationalError, OSError):
+            return []
+        return [
+            {
+                "id": int(r["id"]),
+                "ts": float(r["ts"]),
+                "kind": "activate",
+                "session_id": str(r["session_id"]),
+                "uri": str(r["uri"]),
+                "root": "",
+                "bytes_read": 0,
+                "lines_read": 0,
+                "payload": {},
+            }
+            for r in rows
+        ]
+
+    @staticmethod
+    def _decode_telemetry_rows(rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            try:
+                parsed = json.loads(str(r["payload_json"] or "{}"))
+            except json.JSONDecodeError:
+                parsed = {}
+            out.append(
+                {
+                    "id": int(r["id"]),
+                    "ts": float(r["ts"]),
+                    "kind": str(r["kind"]),
+                    "session_id": str(r["session_id"]),
+                    "uri": str(r["uri"]),
+                    "root": str(r["root"]),
+                    "bytes_read": int(r["bytes_read"]),
+                    "lines_read": int(r["lines_read"]),
+                    "payload": parsed if isinstance(parsed, dict) else {},
+                }
+            )
+        return out
 
     def top_hebbian_edges(self, min_coactivations: int = 2, limit: int = 10) -> List[SynapseEdge]:
         """Return strongest recurring Hebbian edges (deduplicated undirected pairs)."""
@@ -267,7 +514,7 @@ class SynapseGraph:
                     """
                     SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason
                     FROM synapses
-                    WHERE kind = 'hebbian' AND coactivations >= ?
+                    WHERE kind = 'hebbian' AND coactivations >= ? AND COALESCE(invalid_at, 0) = 0
                     ORDER BY coactivations DESC, base_weight DESC
                     LIMIT ?
                     """,
@@ -320,13 +567,15 @@ class SynapseGraph:
             for src, dst in pairs:
                 conn.execute(
                     """
-                    INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason)
-                    VALUES (?, ?, 'explicit', ?, 0, ?, ?)
+                    INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason, invalid_at, invalid_reason)
+                    VALUES (?, ?, 'explicit', ?, 0, ?, ?, 0, '')
                     ON CONFLICT(source_uri, target_uri) DO UPDATE SET
                         kind = 'explicit',
                         base_weight = MAX(synapses.base_weight, excluded.base_weight),
                         last_fired_ts = excluded.last_fired_ts,
-                        reason = excluded.reason
+                        reason = excluded.reason,
+                        invalid_at = 0,
+                        invalid_reason = ''
                     """,
                     (src, dst, weight, ts, reason),
                 )
@@ -351,13 +600,15 @@ class SynapseGraph:
         def _op(conn: sqlite3.Connection) -> None:
             conn.execute(
                 """
-                INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason)
-                VALUES (?, ?, 'antibody', ?, 0, ?, ?)
+                INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason, invalid_at, invalid_reason)
+                VALUES (?, ?, 'antibody', ?, 0, ?, ?, 0, '')
                 ON CONFLICT(source_uri, target_uri) DO UPDATE SET
                     kind = 'antibody',
                     base_weight = MAX(synapses.base_weight, excluded.base_weight),
                     last_fired_ts = excluded.last_fired_ts,
-                    reason = excluded.reason
+                    reason = excluded.reason,
+                    invalid_at = 0,
+                    invalid_reason = ''
                 """,
                 (source_uri, target_uri, weight, ts, reason),
             )
@@ -370,8 +621,12 @@ class SynapseGraph:
         target_uri: str,
         bidirectional: bool = True,
         kind: Optional[str] = None,
+        reason: str = "superseded",
+        hard: bool = False,
+        now: Optional[float] = None,
     ) -> int:
-        """Remove persisted synapse or immune antibody edge(s) between two URIs."""
+        """Invalidate (bi-temporal soft delete) or hard-delete persisted synapse/antibody edge(s)."""
+        ts = float(now if now is not None else time.time())
         pairs = [(source_uri, target_uri)]
         if bidirectional and target_uri != source_uri:
             pairs.append((target_uri, source_uri))
@@ -379,20 +634,106 @@ class SynapseGraph:
         def _op(conn: sqlite3.Connection) -> int:
             removed = 0
             for src, dst in pairs:
-                if kind:
-                    cur = conn.execute(
-                        "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ? AND kind = ?",
-                        (src, dst, kind),
-                    )
+                if hard:
+                    if kind:
+                        cur = conn.execute(
+                            "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ? AND kind = ?",
+                            (src, dst, kind),
+                        )
+                    else:
+                        cur = conn.execute(
+                            "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
+                            (src, dst),
+                        )
                 else:
-                    cur = conn.execute(
-                        "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
-                        (src, dst),
-                    )
+                    if kind:
+                        cur = conn.execute(
+                            "UPDATE synapses SET invalid_at = ?, invalid_reason = ? "
+                            "WHERE source_uri = ? AND target_uri = ? AND kind = ? AND COALESCE(invalid_at, 0) = 0",
+                            (ts, reason, src, dst, kind),
+                        )
+                    else:
+                        cur = conn.execute(
+                            "UPDATE synapses SET invalid_at = ?, invalid_reason = ? "
+                            "WHERE source_uri = ? AND target_uri = ? AND COALESCE(invalid_at, 0) = 0",
+                            (ts, reason, src, dst),
+                        )
                 removed += cur.rowcount if cur.rowcount is not None else 0
             return removed
 
         return int(self._run_write(_op))  # type: ignore[arg-type]
+
+    @staticmethod
+    def _fts_tokenize(text: str) -> str:
+        """Build FTS5-friendly token string supporting both English words and CJK bigrams."""
+        parts: List[str] = []
+        for tok in re.findall(r"[A-Za-z0-9_./:-]{2,}|[\u4e00-\u9fff]+", text or ""):
+            if tok[0] >= "\u4e00":
+                if len(tok) == 1:
+                    parts.append(tok)
+                else:
+                    parts.extend(tok[i : i + 2] for i in range(len(tok) - 1))
+            else:
+                parts.append(tok.lower())
+        return " ".join(parts)
+
+    def sync_fts_leaves(self, leaves: Sequence[LeafNode]) -> None:
+        """Refresh the local zero-dependency SQLite FTS5 index with current leaves."""
+        rows_data = [
+            (
+                lf.uri,
+                lf.branch,
+                lf.title,
+                lf.summary,
+                self._fts_tokenize(f"{lf.uri} {lf.title} {lf.summary}"),
+            )
+            for lf in leaves
+        ]
+
+        def _op(conn: sqlite3.Connection) -> None:
+            try:
+                conn.execute("DELETE FROM leaf_fts")
+                conn.executemany(
+                    "INSERT INTO leaf_fts (uri, branch, title, summary, tokens) VALUES (?, ?, ?, ?, ?)",
+                    rows_data,
+                )
+            except sqlite3.OperationalError:
+                return
+
+        self._run_write(_op)
+
+    def search_fts(self, query: str, branch: Optional[str] = None, limit: int = 25) -> Dict[str, float]:
+        """Run BM25 FTS5 search over indexed leaves; returns `{uri: normalized_bm25_score}`."""
+        toks = self._fts_tokenize(query).split()
+        if not toks:
+            return {}
+        # Quote each token safely for FTS5 OR matching
+        safe_terms = [f'"{t.replace(chr(34), "")}"' for t in toks[:10] if t.replace('"', "")]
+        if not safe_terms:
+            return {}
+        fts_expr = " OR ".join(safe_terms)
+        try:
+            with self._connect() as conn:
+                if branch:
+                    rows = conn.execute(
+                        "SELECT uri, bm25(leaf_fts) AS rank FROM leaf_fts "
+                        "WHERE leaf_fts MATCH ? AND branch = ? ORDER BY rank LIMIT ?",
+                        (fts_expr, branch, int(limit)),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT uri, bm25(leaf_fts) AS rank FROM leaf_fts "
+                        "WHERE leaf_fts MATCH ? ORDER BY rank LIMIT ?",
+                        (fts_expr, int(limit)),
+                    ).fetchall()
+        except (sqlite3.OperationalError, OSError):
+            return {}
+        scores: Dict[str, float] = {}
+        for r in rows:
+            # SQLite bm25() returns negative numbers (more negative = better match)
+            raw = abs(float(r["rank"] or 0.0))
+            scores[str(r["uri"])] = round(1.0 + min(20.0, raw), 3)
+        return scores
 
     def prune(
         self,
@@ -517,7 +858,8 @@ class SynapseGraph:
                             """
                             UPDATE synapses
                             SET coactivations = ?, base_weight = ?, last_fired_ts = ?,
-                                reason = CASE WHEN kind = 'hebbian' THEN ? ELSE reason END
+                                reason = CASE WHEN kind = 'hebbian' THEN ? ELSE reason END,
+                                invalid_at = 0, invalid_reason = ''
                             WHERE source_uri = ? AND target_uri = ?
                             """,
                             (co, new_weight, ts, reason, src, dst),
@@ -546,7 +888,7 @@ class SynapseGraph:
         try:
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason FROM synapses WHERE source_uri = ?",
+                    "SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason FROM synapses WHERE source_uri = ? AND COALESCE(invalid_at, 0) = 0",
                     (uri,),
                 ).fetchall()
         except (sqlite3.OperationalError, OSError):

@@ -1,0 +1,3482 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Organon — Context OS</title>
+<style>
+  :root {
+    --bg: #f6f4ef;
+    --bg-canvas: #f3f0e8;
+    --bg-elevated: #ffffff;
+    --bg-subtle: rgba(24, 25, 27, 0.05);
+    --bg-glass: rgba(255, 255, 255, 0.78);
+    --ink: #18191b;
+    --ink-sec: #5c6068;
+    --ink-ter: #8b9099;
+    --line: rgba(24, 25, 27, 0.09);
+    --line-strong: rgba(24, 25, 27, 0.16);
+
+    --blue: #2563eb;
+    --blue-soft: #edf4ff;
+    --blue-border: #8ab8fe;
+    --blue-glow: rgba(37, 99, 235, 0.20);
+
+    --violet: #7c3aed;
+    --cyan: #0891b2;
+
+    --amber: #b45309;
+    --amber-line: #d97706;
+    --amber-soft: #fcf0d8;
+    --amber-border: #eebc68;
+
+    --green: #15803d;
+    --green-soft: #eaf8ef;
+    --green-border: #86efac;
+
+    --shadow-card: 0 8px 26px rgba(22, 21, 18, 0.06), 0 1px 3px rgba(22, 21, 18, 0.04);
+    --shadow-pill: 0 8px 24px rgba(22, 21, 18, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+    --shadow-focus: 0 0 0 3px var(--blue-glow), 0 10px 28px rgba(37, 99, 235, 0.12);
+
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Inter", system-ui, sans-serif;
+    --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+
+  html[data-theme="dark"] {
+    --bg: #0d0f14;
+    --bg-canvas: #090b10;
+    --bg-elevated: #161922;
+    --bg-subtle: rgba(255, 255, 255, 0.06);
+    --bg-glass: rgba(20, 24, 33, 0.76);
+    --ink: #eceef3;
+    --ink-sec: #9ca3af;
+    --ink-ter: #6b7280;
+    --line: rgba(255, 255, 255, 0.085);
+    --line-strong: rgba(255, 255, 255, 0.17);
+
+    --blue: #60a5fa;
+    --blue-soft: rgba(59, 130, 246, 0.14);
+    --blue-border: rgba(96, 165, 250, 0.58);
+    --blue-glow: rgba(96, 165, 250, 0.26);
+
+    --violet: #a78bfa;
+    --cyan: #22d3ee;
+
+    --amber: #fbbf24;
+    --amber-line: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.15);
+    --amber-border: rgba(251, 191, 36, 0.52);
+
+    --green: #4ade80;
+    --green-soft: rgba(34, 197, 94, 0.14);
+    --green-border: rgba(74, 222, 128, 0.48);
+
+    --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.38), 0 1px 2px rgba(255, 255, 255, 0.04);
+    --shadow-pill: 0 10px 28px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --shadow-focus: 0 0 0 3px var(--blue-glow), 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 0.22s ease, color 0.22s ease;
+  }
+
+  /* Top Navigation Bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 26px;
+    background: linear-gradient(to bottom, var(--bg) 70%, transparent);
+    backdrop-filter: blur(10px);
+  }
+
+  .brand-group {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-card);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .brand-title {
+    font-size: 18.5px;
+    font-weight: 660;
+    letter-spacing: -0.02em;
+  }
+  .repo-badge {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-sec);
+    background: var(--bg-subtle);
+    padding: 4px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 250px;
+  }
+
+  .segmented-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px;
+    border-radius: 999px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(20px) saturate(180%);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-pill);
+    gap: 2px;
+  }
+  .seg-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--ink-sec);
+    font-family: var(--sans);
+    font-size: 13.5px;
+    font-weight: 560;
+    padding: 7px 18px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+  .seg-btn:hover { color: var(--ink); }
+  .seg-btn.active {
+    background: var(--bg-elevated);
+    color: var(--ink);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.10);
+  }
+
+  .right-controls {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 9px;
+  }
+  .savings-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 12px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-card);
+    font-size: 12px;
+    line-height: 1.25;
+  }
+  .sse-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+    flex-shrink: 0;
+  }
+  .sse-dot.offline { background: var(--ink-ter); box-shadow: none; }
+
+  .icon-pill {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--bg-glass);
+    backdrop-filter: blur(16px);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    font-weight: 560;
+    padding: 6px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+  }
+  .icon-pill:hover { background: var(--bg-elevated); border-color: var(--line-strong); }
+  .icon-pill:active { transform: scale(0.97); }
+  .icon-pill.active-glow {
+    border-color: var(--blue-border);
+    background: var(--blue-soft);
+    color: var(--blue);
+  }
+
+  /* Main Container */
+  .main-wrap {
+    max-width: 1460px;
+    margin: 0 auto;
+    padding: 4px 24px 86px;
+  }
+  .main-wrap.map-mode {
+    max-width: none;
+    padding: 0 18px 18px;
+  }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; animation: fadeIn 0.2s ease; }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* ==================== TAB 1: LIVE FLOW ==================== */
+  .recent-strip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 18px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .recent-label {
+    font-size: 12px;
+    color: var(--ink-ter);
+    white-space: nowrap;
+    margin-right: 4px;
+  }
+  .turn-chip {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--bg-elevated);
+    color: var(--ink-sec);
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .turn-chip.active {
+    border-color: var(--blue-border);
+    background: var(--blue-soft);
+    color: var(--blue);
+    font-weight: 600;
+  }
+
+  .flow-stage {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(250px, 1fr) minmax(300px, 1.18fr) minmax(240px, 0.92fr);
+    gap: 88px;
+    align-items: center;
+    min-height: 500px;
+    padding: 18px 8px 32px;
+  }
+  .flow-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1;
+    overflow: visible;
+  }
+  .flow-pills-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .edge-badge {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  }
+  .edge-badge.blue {
+    background: var(--blue-soft);
+    color: var(--blue);
+    border: 1px solid var(--blue-border);
+  }
+  .edge-badge.amber {
+    background: var(--amber-soft);
+    color: var(--amber);
+    border: 1px solid var(--amber-border);
+  }
+  .edge-badge.neutral {
+    background: var(--bg-elevated);
+    color: var(--ink-sec);
+    border: 1px solid var(--line-strong);
+  }
+
+  .flow-col {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .col-step-title {
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--ink-sec);
+    margin-bottom: 6px;
+    letter-spacing: -0.01em;
+  }
+
+  .f-card {
+    background: var(--bg-elevated);
+    border: 1.5px solid var(--line);
+    border-radius: 16px;
+    padding: 18px 20px;
+    box-shadow: var(--shadow-card);
+    cursor: pointer;
+    transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+  }
+  .f-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--line-strong);
+  }
+  .f-card.source-card { border-color: var(--line-strong); }
+  .f-card.rule-card { background: var(--blue-soft); border-color: var(--blue-border); }
+  .f-card.shield-card { background: var(--amber-soft); border-color: var(--amber-border); }
+  .f-card.gate-card { background: var(--green-soft); border-color: var(--green-border); }
+
+  .f-card-title {
+    font-size: 15.5px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    word-break: break-word;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .f-card-meta {
+    font-size: 12.5px;
+    color: var(--ink-sec);
+    margin-top: 5px;
+    line-height: 1.45;
+  }
+  .f-snippet {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bg-subtle);
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink);
+    white-space: pre-wrap;
+    overflow: hidden;
+    max-height: 88px;
+  }
+  .gate-pill-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 10px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: rgba(21, 128, 61, 0.12);
+    color: var(--green);
+  }
+
+  /* ==================== TAB 2: 2D OBSIDIAN NEURAL DISCHARGE STAR GRAPH ==================== */
+  .cosmos-shell {
+    position: relative;
+    width: 100%;
+    height: calc(100vh - 86px);
+    min-height: 560px;
+    border-radius: 24px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+    user-select: none;
+  }
+
+  .cosmos-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+  }
+  .cosmos-canvas.dragging { cursor: grabbing; }
+  .cosmos-canvas.pointer { cursor: pointer; }
+
+  /* Floating Top-Left HUD: Search + Group Legend */
+  .cosmos-hud-tl {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    z-index: 12;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 340px);
+  }
+  .search-glass {
+    width: 220px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-glass);
+    backdrop-filter: blur(20px) saturate(180%);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    outline: none;
+    box-shadow: var(--shadow-pill);
+  }
+  .search-glass:focus {
+    border-color: var(--blue);
+    box-shadow: 0 0 0 3px var(--blue-glow);
+  }
+
+  .legend-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    border-radius: 999px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(20px) saturate(180%);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-pill);
+  }
+  .group-chip {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--ink-sec);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 550;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.15s ease;
+  }
+  .group-chip:hover { color: var(--ink); }
+  .group-chip.active {
+    background: var(--bg-elevated);
+    color: var(--ink);
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
+  }
+  .g-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  /* Floating Top-Right HUD: Timelapse + Neural Discharge + Physics Sliders */
+  .cosmos-hud-tr {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .cosmos-btn {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-glass);
+    backdrop-filter: blur(20px) saturate(180%);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    font-weight: 590;
+    padding: 7px 13px;
+    border-radius: 999px;
+    cursor: pointer;
+    box-shadow: var(--shadow-pill);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.16s ease;
+  }
+  .cosmos-btn:hover {
+    background: var(--bg-elevated);
+    transform: translateY(-1px);
+  }
+  .cosmos-btn.active {
+    border-color: var(--blue-border);
+    background: var(--blue-soft);
+    color: var(--blue);
+  }
+  .cosmos-btn.amber-active {
+    border-color: var(--amber-border);
+    background: var(--amber-soft);
+    color: var(--amber);
+  }
+
+  /* Obsidian Physics Popover */
+  .forces-popover {
+    position: absolute;
+    top: 56px;
+    right: 16px;
+    z-index: 16;
+    width: 248px;
+    padding: 15px 17px;
+    border-radius: 18px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-card);
+    display: none;
+  }
+  .forces-popover.open { display: block; animation: fadeIn 0.16s ease; }
+  .force-row {
+    margin-bottom: 12px;
+  }
+  .force-row:last-child { margin-bottom: 0; }
+  .force-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--ink-sec);
+    margin-bottom: 4px;
+  }
+  .force-slider {
+    width: 100%;
+    accent-color: var(--blue);
+    cursor: pointer;
+  }
+
+  /* Selected Star Inspector Card (Bottom-Left) */
+  .star-card {
+    position: absolute;
+    left: 18px;
+    bottom: 20px;
+    z-index: 14;
+    width: min(360px, calc(100% - 36px));
+    padding: 15px 18px;
+    border-radius: 18px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-card);
+    display: none;
+  }
+  .star-card.open { display: block; animation: fadeIn 0.16s ease; }
+  .star-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .star-card-title {
+    font-size: 14.5px;
+    font-weight: 650;
+    word-break: break-word;
+    line-height: 1.3;
+  }
+  .star-card-uri {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-ter);
+    margin-top: 3px;
+    word-break: break-all;
+  }
+  .star-card-sub {
+    font-size: 12px;
+    color: var(--ink-sec);
+    margin-top: 8px;
+    line-height: 1.45;
+  }
+  .star-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .mini-action-btn {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-elevated);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .mini-action-btn.primary {
+    background: var(--blue);
+    border-color: var(--blue);
+    color: #fff;
+  }
+
+  /* Subtle Hint Caption (Bottom-Right) */
+  .cosmos-hint {
+    position: absolute;
+    right: 18px;
+    bottom: 24px;
+    z-index: 11;
+    font-size: 11.5px;
+    color: var(--ink-ter);
+    pointer-events: none;
+  }
+
+  /* Real Telemetry Replay Single-Capsule Dock (swaps cleanly with bottom-dock) */
+  .bottom-dock.hidden-for-replay { display: none; }
+  .replay-dock {
+    position: absolute;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 16;
+    width: min(640px, calc(100% - 36px));
+    padding: 9px 13px 10px;
+    border-radius: 22px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(26px) saturate(190%);
+    -webkit-backdrop-filter: blur(26px) saturate(190%);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-pill);
+    display: none;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .replay-dock.open { display: flex; animation: fadeIn 0.16s ease; }
+  .replay-row-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .replay-play-circle {
+    appearance: none;
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    border: none;
+    background: var(--blue);
+    color: #fff;
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    box-shadow: 0 2px 8px rgba(0, 113, 227, 0.32);
+    transition: transform 0.12s ease, opacity 0.12s ease;
+  }
+  .replay-play-circle:hover { transform: scale(1.06); }
+  .replay-icon-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--ink-sec);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 3px 6px;
+    border-radius: 999px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .replay-icon-btn:hover { background: var(--bg-subtle); color: var(--ink); }
+  .replay-track-wrap {
+    position: relative;
+    flex: 1;
+    height: 22px;
+    display: flex;
+    align-items: center;
+    min-width: 90px;
+  }
+  .replay-track-bg {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--line-strong);
+    overflow: hidden;
+  }
+  .replay-track-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--blue), #8b5cf6);
+    transition: width 0.12s linear;
+  }
+  .replay-ticks {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 3px;
+    bottom: 3px;
+    pointer-events: none;
+  }
+  .replay-tick {
+    position: absolute;
+    top: 50%;
+    width: 2px;
+    height: 9px;
+    transform: translate(-50%, -50%);
+    border-radius: 2px;
+    background: rgba(96, 165, 250, 0.55);
+  }
+  .replay-tick.passed { background: var(--blue); opacity: 0.92; }
+  .replay-tick.shield { background: var(--amber); }
+  .replay-slider {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    margin: 0;
+    opacity: 0;
+    height: 22px;
+    cursor: pointer;
+  }
+  .replay-thumb {
+    position: absolute;
+    top: 50%;
+    width: 11px;
+    height: 11px;
+    border-radius: 999px;
+    background: #fff;
+    border: 2px solid var(--blue);
+    box-shadow: 0 1px 5px rgba(0, 113, 227, 0.4);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    z-index: 1;
+    transition: left 0.12s linear;
+  }
+  .replay-windows {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--line);
+    flex-shrink: 0;
+  }
+  .replay-win-chip {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--ink-sec);
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 560;
+    padding: 2.5px 7.5px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.12s ease;
+  }
+  .replay-win-chip.active {
+    background: var(--bg-elevated);
+    color: var(--blue);
+    font-weight: 660;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+  .replay-row-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 11.5px;
+    color: var(--ink-sec);
+    min-height: 18px;
+    padding: 0 2px;
+  }
+  .replay-ev-readout {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .replay-ev-readout:hover .replay-ev-name { color: var(--blue); }
+  .replay-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--blue);
+    box-shadow: 0 0 6px var(--blue);
+    flex-shrink: 0;
+  }
+  .replay-ev-time {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-ter);
+    flex-shrink: 0;
+  }
+  .replay-ev-name {
+    font-weight: 620;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .replay-ev-badge {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--ink-ter);
+    flex-shrink: 0;
+  }
+  .replay-sub-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .replay-counter {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-ter);
+    margin-right: 2px;
+  }
+  .replay-pill-link {
+    appearance: none;
+    border: 1px solid var(--blue-border);
+    background: var(--blue-soft);
+    color: var(--blue);
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 620;
+    padding: 2px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .replay-pill-link:hover { filter: brightness(1.06); }
+
+  /* Bottom Floating Filter Bar inside Star Graph */
+  .bottom-dock {
+    position: absolute;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 15;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 8px;
+    border-radius: 999px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-pill);
+    white-space: nowrap;
+  }
+  .filter-chip {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--ink-sec);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 560;
+    padding: 5px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .filter-chip.active {
+    background: var(--bg-subtle);
+    color: var(--ink);
+    font-weight: 660;
+  }
+  .prune-btn {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-elevated);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 620;
+    padding: 5px 13px;
+    border-radius: 999px;
+    cursor: pointer;
+    margin-left: 4px;
+  }
+  .prune-btn:hover { border-color: var(--blue); color: var(--blue); }
+
+  /* ==================== TAB 3: DISTILL ==================== */
+  .distill-grid {
+    display: grid;
+    grid-template-columns: minmax(340px, 1.05fr) minmax(360px, 1fr);
+    gap: 36px;
+    align-items: start;
+    padding-top: 10px;
+  }
+  .section-kicker {
+    font-size: 15px;
+    font-weight: 560;
+    color: var(--ink-sec);
+    margin: 0 0 18px 4px;
+  }
+  .ladder-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .ladder-step {
+    background: var(--bg-elevated);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 14px 22px;
+    text-align: center;
+    box-shadow: var(--shadow-card);
+  }
+  .ladder-step.w5 { width: 58%; }
+  .ladder-step.w4 { width: 66%; }
+  .ladder-step.w3 { width: 74%; }
+  .ladder-step.w2 { width: 82%; }
+  .ladder-step.w1 { width: 96%; border-radius: 999px; }
+  .ladder-title { font-size: 15.5px; font-weight: 650; }
+  .ladder-sub { font-size: 12.5px; color: var(--ink-sec); margin-top: 3px; }
+  .ladder-arrow {
+    color: var(--ink-ter);
+    font-size: 16px;
+    line-height: 1;
+    user-select: none;
+  }
+
+  .promo-box {
+    margin-top: 20px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 16px 20px;
+    box-shadow: var(--shadow-card);
+  }
+  .promo-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .promo-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .promo-pair {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .promo-meta { font-size: 12px; color: var(--ink-sec); margin-top: 2px; }
+  .promote-btn {
+    appearance: none;
+    border: none;
+    background: var(--blue);
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 620;
+    padding: 7px 15px;
+    border-radius: 10px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .promote-btn:hover { filter: brightness(1.08); }
+
+  .distill-right {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+  }
+  .panel-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 24px 26px;
+    box-shadow: var(--shadow-card);
+  }
+  .panel-h {
+    font-size: 19px;
+    font-weight: 650;
+    margin: 0 0 14px;
+    letter-spacing: -0.015em;
+  }
+  .dual-bar {
+    height: 8px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    overflow: hidden;
+    display: flex;
+    margin-bottom: 8px;
+  }
+  .bar-guarded { background: #22c55e; height: 100%; }
+  .bar-exposed { background: var(--amber-line); height: 100%; }
+  .bar-caption { font-size: 13px; margin-bottom: 16px; }
+  .retro-alert-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 0;
+    border-top: 1px solid var(--line);
+    font-size: 13.5px;
+    cursor: pointer;
+  }
+  .retro-alert-row:hover { color: var(--blue); }
+  .warn-dot {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--amber-soft);
+    color: var(--amber);
+    font-weight: 700;
+    font-size: 12px;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .sop-chain {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 16px 0;
+  }
+  .sop-pill {
+    background: var(--bg-subtle);
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 9px 15px;
+    text-align: center;
+  }
+  .sop-pill strong { display: block; font-size: 13px; }
+  .sop-pill span { display: block; font-size: 11px; color: var(--ink-sec); margin-top: 2px; }
+  .sop-arrow { color: var(--ink-ter); font-size: 14px; }
+  .sleep-note {
+    font-size: 12.5px;
+    font-style: italic;
+    color: var(--ink-sec);
+    margin-top: 12px;
+  }
+
+  .repo-select {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-subtle);
+    color: var(--ink-sec);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 560;
+    padding: 3px 22px 3px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    max-width: 190px;
+    text-overflow: ellipsis;
+  }
+  .replay-sess-select {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--bg-subtle);
+    color: var(--ink-sec);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    max-width: 112px;
+  }
+  .retro-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+  .retro-mini-btn {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-elevated);
+    color: var(--ink-sec);
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .retro-mini-btn:hover { color: var(--blue); border-color: var(--blue-border); }
+
+  /* Slide-over Markdown Drawer */
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.28);
+    backdrop-filter: blur(2px);
+    z-index: 60;
+    display: none;
+  }
+  .drawer-backdrop.open { display: block; }
+  .drawer {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    bottom: 16px;
+    width: min(560px, calc(100vw - 32px));
+    background: var(--bg-elevated);
+    border: 1px solid var(--line-strong);
+    border-radius: 22px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+    z-index: 65;
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .drawer.open { display: flex; }
+  .drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 22px;
+    border-bottom: 1px solid var(--line);
+  }
+  .drawer-uri {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 600;
+    word-break: break-all;
+  }
+  .drawer-body {
+    padding: 20px 22px;
+    overflow-y: auto;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    flex: 1;
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    bottom: 78px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--ink);
+    color: var(--bg);
+    padding: 8px 18px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 560;
+    z-index: 80;
+    display: none;
+  }
+  .toast.show { display: block; }
+
+  @media (max-width: 1060px) {
+    .topbar { grid-template-columns: 1fr; justify-items: center; }
+    .flow-stage { grid-template-columns: 1fr; gap: 24px; }
+    .flow-svg, .flow-pills-layer { display: none; }
+    .distill-grid { grid-template-columns: 1fr; }
+    .cosmos-hud-tl { max-width: 100%; }
+    .cosmos-hint { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand-group">
+    <div class="brand-mark" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="12" cy="12" r="9" stroke-opacity="0.35"/>
+        <circle cx="12" cy="12" r="2.6" fill="currentColor"/>
+        <path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.8 2.8M15.2 15.2L18 18M18 6l-2.8 2.8M8.8 15.2L6 18" stroke-linecap="round" stroke-opacity="0.7"/>
+      </svg>
+    </div>
+    <span class="brand-title">Organon</span>
+    <span class="repo-badge" id="repoBadge" style="display:none">loading...</span>
+    <select class="repo-select" id="wsSelect" title="Switch Workspace"></select>
+  </div>
+
+  <nav class="segmented-pill" role="tablist">
+    <button class="seg-btn" data-tab="flow" id="tabBtnFlow">实时回路</button>
+    <button class="seg-btn active" data-tab="map" id="tabBtnMap">知识地图</button>
+    <button class="seg-btn" data-tab="distill" id="tabBtnDistill">向上蒸馏</button>
+  </nav>
+
+  <div class="right-controls">
+    <div class="savings-pill">
+      <span class="sse-dot" id="sseDot"></span>
+      <span id="savingsText">--</span>
+    </div>
+    <button class="icon-pill" id="langBtn" title="Switch Language">中 / EN</button>
+    <button class="icon-pill" id="themeBtn" title="Switch Theme">◐</button>
+  </div>
+</header>
+
+<main class="main-wrap map-mode" id="mainWrap">
+  <!-- TAB 1: LIVE FLOW -->
+  <section class="tab-panel" id="panelFlow">
+    <div class="recent-strip" id="recentStrip"></div>
+    <div class="flow-stage" id="flowStage">
+      <svg class="flow-svg" id="flowSvg"></svg>
+      <div class="flow-pills-layer" id="flowPills"></div>
+
+      <div class="flow-col" id="flowCol1"></div>
+      <div class="flow-col" id="flowCol2"></div>
+      <div class="flow-col" id="flowCol3"></div>
+    </div>
+  </section>
+
+  <!-- TAB 2: 2D OBSIDIAN STAR GRAPH + NEURAL DISCHARGE -->
+  <section class="tab-panel active" id="panelMap">
+    <div class="cosmos-shell" id="cosmosShell">
+      <canvas class="cosmos-canvas" id="cosmosCanvas"></canvas>
+
+      <!-- Top-Left: Search & Branch Constellation Legend -->
+      <div class="cosmos-hud-tl">
+        <input type="search" class="search-glass" id="mapSearch" placeholder="搜索节点..." />
+        <div class="legend-bar" id="branchLegend">
+          <button class="group-chip active" data-bgroup="all" id="grpAll"></button>
+          <button class="group-chip" data-bgroup="docs"><span class="g-dot" style="background:#60a5fa"></span><span id="grpDocs"></span></button>
+          <button class="group-chip" data-bgroup="rules"><span class="g-dot" style="background:#a78bfa"></span><span id="grpRules"></span></button>
+          <button class="group-chip" data-bgroup="skills"><span class="g-dot" style="background:#22d3ee"></span><span id="grpSkills"></span></button>
+          <button class="group-chip" data-bgroup="shields"><span class="g-dot" style="background:#f59e0b"></span><span id="grpShields"></span></button>
+          <button class="group-chip" data-bgroup="mem_mcp"><span class="g-dot" style="background:#34d399"></span><span id="grpMem"></span></button>
+        </div>
+      </div>
+
+      <!-- Top-Right: Repo Focus + Timelapse + Real Telemetry Replay + Reset + Physics Sliders -->
+      <div class="cosmos-hud-tr">
+        <button class="cosmos-btn" id="repoFocusBtn"></button>
+        <button class="cosmos-btn" id="timelapseBtn"></button>
+        <button class="cosmos-btn" id="replayBtn"></button>
+        <button class="cosmos-btn" id="fitBtn" title="Reset Camera">⌖</button>
+        <button class="cosmos-btn" id="forcesBtn" title="Physics Forces">⚙️</button>
+      </div>
+
+      <!-- Obsidian-style Force Sliders Popover -->
+      <div class="forces-popover" id="forcesPopover">
+        <div class="force-row">
+          <div class="force-label"><span id="lblCenterForce"></span><span id="valCenterForce">0.015</span></div>
+          <input type="range" class="force-slider" id="sldCenter" min="5" max="60" value="15" />
+        </div>
+        <div class="force-row">
+          <div class="force-label"><span id="lblRepelForce"></span><span id="valRepelForce">760</span></div>
+          <input type="range" class="force-slider" id="sldRepel" min="200" max="1400" value="760" />
+        </div>
+        <div class="force-row">
+          <div class="force-label"><span id="lblLinkDist"></span><span id="valLinkDist">112</span></div>
+          <input type="range" class="force-slider" id="sldDist" min="50" max="200" value="112" />
+        </div>
+      </div>
+
+      <!-- Selected Star Inspector Card -->
+      <div class="star-card" id="starCard">
+        <div class="star-card-head">
+          <div>
+            <div class="star-card-title" id="starCardTitle"></div>
+            <div class="star-card-uri" id="starCardUri"></div>
+          </div>
+          <button class="icon-pill" id="starCardClose" style="padding:3px 9px;">✕</button>
+        </div>
+        <div class="star-card-sub" id="starCardSub"></div>
+        <div class="star-card-actions">
+          <button class="mini-action-btn primary" id="starReadBtn"></button>
+          <button class="mini-action-btn" id="starFlowBtn"></button>
+          <button class="mini-action-btn" id="starFireBtn">⚡</button>
+        </div>
+      </div>
+
+      <!-- Real Telemetry Replay Single-Capsule Dock -->
+      <div class="replay-dock" id="replayDock">
+        <div class="replay-row-main">
+          <button class="replay-play-circle" id="replayPlayBtn" title="Play / Pause">▶</button>
+          <div class="replay-track-wrap" id="replayTrackWrap">
+            <div class="replay-track-bg"><div class="replay-track-fill" id="replayTrackFill"></div></div>
+            <div class="replay-ticks" id="replayTicks"></div>
+            <div class="replay-thumb" id="replayThumb" style="left:0%"></div>
+            <input type="range" class="replay-slider" id="replaySlider" min="0" max="0" value="0" />
+          </div>
+          <div class="replay-windows" id="replayWindows">
+            <button class="replay-win-chip" data-rmin="15">15m</button>
+            <button class="replay-win-chip active" data-rmin="30">30m</button>
+            <button class="replay-win-chip" data-rmin="120">2h</button>
+            <button class="replay-win-chip" data-rmin="1440">24h</button>
+            <button class="replay-win-chip" data-rmin="0" id="replayWinAll"></button>
+          </div>
+          <button class="replay-icon-btn" id="replayCloseBtn" title="Close">✕</button>
+        </div>
+        <div class="replay-row-sub">
+          <div id="replayMetaRow" style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;overflow:hidden;"></div>
+          <div class="replay-sub-right" id="replaySubRight">
+            <select class="replay-sess-select" id="replaySessionSelect" title="Filter Agent / Session"></select>
+            <span class="replay-counter" id="replayCounter">0 / 0</span>
+            <button class="replay-icon-btn" id="replaySpeedBtn" title="Playback Speed">1x</button>
+            <button class="replay-icon-btn" id="replayRestartBtn" title="Restart">↺</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Floating Health Dock -->
+      <div class="bottom-dock" id="mapDock">
+        <button class="filter-chip active" data-filter="all" id="fltAll"></button>
+        <button class="filter-chip" data-filter="active" id="fltActive"></button>
+        <button class="filter-chip" data-filter="fading" id="fltFading"></button>
+        <button class="filter-chip" data-filter="orphan" id="fltOrphan"></button>
+        <button class="prune-btn" id="pruneBtn"></button>
+      </div>
+
+      <div class="cosmos-hint" id="cosmosHint"></div>
+    </div>
+  </section>
+
+  <!-- TAB 3: DISTILL -->
+  <section class="tab-panel" id="panelDistill">
+    <div class="distill-grid">
+      <div>
+        <h2 class="section-kicker" id="distillLadderTitle"></h2>
+        <div class="ladder-wrap" id="ladderWrap"></div>
+        <div class="promo-box" id="promoBox"></div>
+      </div>
+      <div class="distill-right">
+        <div class="panel-card" id="retroCard"></div>
+        <div class="panel-card" id="sopCard"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Slide-over Content Inspector Drawer -->
+<div class="drawer-backdrop" id="drawerBackdrop"></div>
+<aside class="drawer" id="drawer">
+  <div class="drawer-head">
+    <div class="drawer-uri" id="drawerUri"></div>
+    <div style="display:flex;gap:8px;flex-shrink:0;">
+      <button class="icon-pill" id="drawerToFlowBtn"></button>
+      <button class="icon-pill" id="drawerCloseBtn">✕</button>
+    </div>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const I18N = {
+    zh: {
+      tabFlow: "实时回路",
+      tabMap: "知识地图",
+      tabDistill: "向上蒸馏",
+      savingsFmt: (actKB, totKB, pct) => `加载 ${actKB} KB / 全库 ${totKB} KB（省流 ${pct}%）`,
+      recentTurns: "最近激活：",
+      previewBadge: "当前仓库示例预览",
+      step1: "1. AI 当前读取",
+      step2: "2. Organon 自动联想唤醒",
+      step3: "3. 强制零 Token 门禁",
+      linesRead: (n) => `读取 ${n} 行`,
+      coUsed: (n) => n > 1 ? `共用 ${n} 次` : "赫布共激活",
+      explicitTag: "显式强绑定",
+      innateTag: "结构引用",
+      pitfallMatch: "命中历史坑",
+      shieldPrefix: "免疫护盾：",
+      noRecalled: "暂无横向关联叶子（随着共同激活会自动生长）",
+      noGates: "未探测到仓库静态门禁脚本",
+      gatePassed: "强制执行 · 建造者 != 验收者",
+      searchPh: "搜索星图节点...",
+      cosmosHint: "拖拽星体牵引弹簧星簇 · 滚轮缩放 · 单击放电聚焦 · 双击阅读切片",
+      grpAll: "全部星系",
+      colDocs: "文档",
+      colRules: "规则",
+      colSkills: "技能",
+      colShields: "免疫护盾",
+      colMem: "记忆与MCP",
+      timelapseIdle: "🪄 延时生长",
+      timelapseRun: (pct) => `🪄 生长中 ${pct}%`,
+      repoFocusOn: "🎯 当前项目",
+      repoFocusOff: "🌌 全部星域",
+      replayAllSess: "全部 Agent",
+      bindAntibodyBtn: "🛡️ 固化抗体",
+      copyFixBtn: "📋 复制提示",
+      antibodyToast: "已将该复盘固化为永久免疫抗体",
+      copiedFixToast: "已复制门禁加固提示词，可直接粘贴给 Agent",
+      replayIdle: "⚡ 回放放电",
+      replayActive: (cur, tot) => tot > 0 ? `⚡ 回放 ${cur}/${tot}` : "⚡ 回放放电",
+      replayWinAll: "全部",
+      replayPlay: "▶ 播放",
+      replayPause: "⏸ 暂停",
+      replayLoading: "正在加载真实激活轨迹...",
+      replayEmpty: (m) => m > 0 ? `最近 ${m >= 60 ? (m / 60) + " 小时" : m + " 分钟"} 暂无真实激活记录` : "暂无已记录的真实激活事件（Agent 调用 organon_activate 后自动记录）",
+      replaySwitchAll: (n) => `查看全部历史 (${n})`,
+      replayRecalled: (r, s) => s > 0 ? `+${r} 突触 · 🛡️${s}` : `+${r} 突触`,
+      replayDone: "回放完毕",
+      lblCenter: "中心引力",
+      lblRepel: "星体斥力",
+      lblDist: "突触距离",
+      readSlice: "📖 阅读切片",
+      fadingLeft: (d) => `剩 ${d} 天遗忘`,
+      linksCount: (d, co) => co > 0 ? `${d} 条突触 · 共激活 ${co} 次` : `${d} 条突触连接`,
+      fltAll: (n) => `全部 (${n})`,
+      fltActive: (n) => `活跃星团 (${n})`,
+      fltFading: (n) => `即将衰减 (${n})`,
+      fltOrphan: (n) => `外围孤星 (${n})`,
+      sleepPrune: "睡眠清理",
+      prunedToast: (s, o) => `睡眠清理完成：移除 ${s} 条过期/孤立突触（其中死链接 ${o} 条）`,
+      ladderTitle: "五阶向上蒸馏阶梯",
+      l5Title: "5. 跨层逻辑推理能力",
+      l5Sub: (r) => `${r} 个分权岗位协同`,
+      l4Title: "4. 思维模式与免疫",
+      l4Sub: (rl, sh) => `${rl} 份规则 · ${sh} 道免疫护盾`,
+      l3Title: "3. 技能与自动化门禁",
+      l3Sub: (sk, gd) => `${sk} 个技能 · ${gd} 篇已配门禁`,
+      l2Title: "2. 沉淀知识文档",
+      l2Sub: (dc) => `${dc} 篇活跃文档与复盘`,
+      l1Title: "1. 原始对话与纠错流 (AMH Stream)",
+      promoHeader: "高频赫布共激活晋升候选",
+      promoEmpty: "暂无待晋升的赫布突触对（日常共同激活 ≥ 2 次后自动浮现）",
+      coFired: (n) => `共激活 ${n} 次`,
+      promoteBtn: "晋升固化",
+      promotedToast: "已晋升固化为永久显式突触",
+      retroTitle: (n) => `裸奔复盘预警 · ${n}`,
+      retroBar: (g, u) => `${g} 篇已配门禁 / ${u} 篇缺少门禁脚本`,
+      missingGate: "缺少自动化门禁脚本",
+      allGuarded: "所有复盘均已绑定自动化检查脚本！",
+      sopTitle: "社会分权与门禁契约 (builder != verifier)",
+      sopBuilderSub: "L4-L5 编码",
+      sopGateTitle: "零 Token 门禁",
+      sopVerifierSub: "独立验收",
+      sopAuditorSub: "发布把关",
+      sleepCaption: "无人值守契约：遇 L1-L3 战略与架构歧义立即停机上报人类拍板",
+      openInFlow: "放入实时回路",
+      themeLabels: { auto: "◐ 自动", light: "☀️ 浅色", dark: "🌙 深色" }
+    },
+    en: {
+      tabFlow: "Live Flow",
+      tabMap: "Knowledge Map",
+      tabDistill: "Distill",
+      savingsFmt: (actKB, totKB, pct) => `Loaded ${actKB} KB of ${totKB} KB (-${pct}% Context Saved)`,
+      recentTurns: "Recent:",
+      previewBadge: "Repo Preview",
+      step1: "1. Agent Reading Now",
+      step2: "2. Auto-Recalled by Organon",
+      step3: "3. Mandatory 0-Token Gate",
+      linesRead: (n) => `${n} lines read`,
+      coUsed: (n) => n > 1 ? `Co-used ${n}x` : "Hebbian",
+      explicitTag: "Explicit Link",
+      innateTag: "Innate Ref",
+      pitfallMatch: "Pitfall Match",
+      shieldPrefix: "Immune Shield: ",
+      noRecalled: "No lateral synapses yet (links grow automatically as leaves co-activate)",
+      noGates: "No static gate scripts detected in repo",
+      gatePassed: "Mandatory Check · builder != verifier",
+      searchPh: "Search star nodes...",
+      cosmosHint: "Drag stars to stretch clusters · Scroll to zoom · Click to discharge · Double-click to read",
+      grpAll: "All Stars",
+      colDocs: "Docs",
+      colRules: "Rules",
+      colSkills: "Skills",
+      colShields: "Shields",
+      colMem: "Memory & MCP",
+      timelapseIdle: "🪄 Timelapse",
+      timelapseRun: (pct) => `🪄 Growing ${pct}%`,
+      repoFocusOn: "🎯 Repo Focus",
+      repoFocusOff: "🌌 Full Vault",
+      replayAllSess: "All Agents",
+      bindAntibodyBtn: "🛡️ Bind Antibody",
+      copyFixBtn: "📋 Copy Prompt",
+      antibodyToast: "Registered as a persistent immune antibody",
+      copiedFixToast: "Copied gate-hardening prompt to clipboard",
+      replayIdle: "⚡ Replay Firing",
+      replayActive: (cur, tot) => tot > 0 ? `⚡ Replay ${cur}/${tot}` : "⚡ Replay Firing",
+      replayWinAll: "All",
+      replayPlay: "▶ Play",
+      replayPause: "⏸ Pause",
+      replayLoading: "Loading real activation timeline...",
+      replayEmpty: (m) => m > 0 ? `No real activations recorded in the last ${m >= 60 ? (m / 60) + "h" : m + "m"}` : "No recorded activations yet (captured automatically when agents call organon_activate)",
+      replaySwitchAll: (n) => `Show all history (${n})`,
+      replayRecalled: (r, s) => s > 0 ? `+${r} recalled · 🛡️${s}` : `+${r} recalled`,
+      replayDone: "Replay finished",
+      lblCenter: "Center Gravity",
+      lblRepel: "Repel Force",
+      lblDist: "Synapse Dist",
+      readSlice: "📖 Read Slice",
+      fadingLeft: (d) => `Fading: ${d}d left`,
+      linksCount: (d, co) => co > 0 ? `${d} synapses · ${co}x co-fired` : `${d} synapse links`,
+      fltAll: (n) => `All (${n})`,
+      fltActive: (n) => `Active (${n})`,
+      fltFading: (n) => `Fading Soon (${n})`,
+      fltOrphan: (n) => `Orphans (${n})`,
+      sleepPrune: "Sleep Prune",
+      prunedToast: (s, o) => `Sleep prune complete: removed ${s} stale/orphan edge(s) (${o} orphans)`,
+      ladderTitle: "Upward Distillation Ladder",
+      l5Title: "5. Cross-Layer Reasoning",
+      l5Sub: (r) => `${r} specialized roles`,
+      l4Title: "4. Mental Models",
+      l4Sub: (rl, sh) => `${rl} rules · ${sh} shields`,
+      l3Title: "3. Skills & Gates",
+      l3Sub: (sk, gd) => `${sk} skills · ${gd} guarded`,
+      l2Title: "2. Knowledge",
+      l2Sub: (dc) => `${dc} active docs & retros`,
+      l1Title: "1. Raw Turns (AMH Stream)",
+      promoHeader: "Hebbian Promotion Candidates",
+      promoEmpty: "No recurring Hebbian pairs awaiting promotion yet",
+      coFired: (n) => `${n}x co-fired`,
+      promoteBtn: "Promote",
+      promotedToast: "Promoted to permanent explicit synapse",
+      retroTitle: (n) => `Unguarded Retros · ${n}`,
+      retroBar: (g, u) => `${g} Guarded / ${u} Exposed`,
+      missingGate: "Missing gate script",
+      allGuarded: "All discovered retros have automated guard scripts!",
+      sopTitle: "Separation of Powers (builder != verifier)",
+      sopBuilderSub: "L4-L5 Build",
+      sopGateTitle: "0-Token Gate",
+      sopVerifierSub: "Independent",
+      sopAuditorSub: "Sign-off",
+      sleepCaption: "Sleep Policy: Halt on L1-L3 strategic ambiguity",
+      openInFlow: "Open in Live Flow",
+      themeLabels: { auto: "◐ Auto", light: "☀️ Light", dark: "🌙 Dark" }
+    }
+  };
+
+  let state = {
+    lang: localStorage.getItem("orgn_lang") || "zh",
+    themePref: localStorage.getItem("orgn_theme") || "auto",
+    activeTab: "map",
+    snapshot: null,
+    activeFlow: null,
+    selectedMapUri: "",
+    hoveredMapUri: "",
+    mapFilter: "all",
+    branchGroup: "all",
+    mapQuery: "",
+    drawerUri: "",
+    currentRoot: "",
+    repoFocus: true,
+    lastLiveTs: 0
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const t = () => I18N[state.lang] || I18N.zh;
+
+  function esc(str) {
+    const d = document.createElement("div");
+    d.textContent = str == null ? "" : String(str);
+    return d.innerHTML;
+  }
+
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(showToast._timer);
+    showToast._timer = setTimeout(() => el.classList.remove("show"), 2800);
+  }
+
+  function isDarkTheme() {
+    return document.documentElement.getAttribute("data-theme") === "dark";
+  }
+
+  /* Theme & Language */
+  function applyTheme() {
+    const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const effective = state.themePref === "auto" ? (prefersDark ? "dark" : "light") : state.themePref;
+    document.documentElement.setAttribute("data-theme", effective);
+    $("themeBtn").textContent = t().themeLabels[state.themePref];
+  }
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+      if (state.themePref === "auto") applyTheme();
+    });
+  }
+
+  $("themeBtn").addEventListener("click", () => {
+    const order = ["auto", "light", "dark"];
+    state.themePref = order[(order.indexOf(state.themePref) + 1) % order.length];
+    localStorage.setItem("orgn_theme", state.themePref);
+    applyTheme();
+    requestAnimationFrame(redrawActiveConnectors);
+  });
+
+  $("langBtn").addEventListener("click", () => {
+    state.lang = state.lang === "zh" ? "en" : "zh";
+    localStorage.setItem("orgn_lang", state.lang);
+    renderAll();
+  });
+
+  /* Tab Switching */
+  function setActiveTab(tabName) {
+    state.activeTab = tabName;
+    document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+    $("panelFlow").classList.toggle("active", tabName === "flow");
+    $("panelMap").classList.toggle("active", tabName === "map");
+    $("panelDistill").classList.toggle("active", tabName === "distill");
+    $("mainWrap").classList.toggle("map-mode", tabName === "map");
+    if (tabName === "map") {
+      resizeCosmosCanvas();
+      graphSim.alpha = Math.max(graphSim.alpha, 0.22);
+      ensureAnimationLoop();
+    } else {
+      requestAnimationFrame(redrawActiveConnectors);
+    }
+  }
+
+  document.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
+  });
+
+  /* Drawer */
+  async function openDrawer(uri) {
+    if (!uri) return;
+    state.drawerUri = uri;
+    $("drawerUri").textContent = uri;
+    $("drawerBody").textContent = "Loading...";
+    $("drawerBackdrop").classList.add("open");
+    $("drawer").classList.add("open");
+    try {
+      const res = await fetch(`/api/inspect?uri=${encodeURIComponent(uri)}`);
+      const data = await res.json();
+      $("drawerBody").textContent = data.rendered || data.error || "";
+    } catch (err) {
+      $("drawerBody").textContent = String(err);
+    }
+  }
+  function closeDrawer() {
+    $("drawerBackdrop").classList.remove("open");
+    $("drawer").classList.remove("open");
+  }
+  $("drawerCloseBtn").addEventListener("click", closeDrawer);
+  $("drawerBackdrop").addEventListener("click", closeDrawer);
+
+  async function jumpUriToLiveFlow(uri) {
+    if (!uri) return;
+    try {
+      const res = await fetch(`/api/inspect?uri=${encodeURIComponent(uri)}`);
+      const data = await res.json();
+      if (data.flow) {
+        state.activeFlow = data.flow;
+        closeDrawer();
+        setActiveTab("flow");
+        renderHeader();
+        renderFlow();
+      }
+    } catch (_) {}
+  }
+  $("drawerToFlowBtn").addEventListener("click", () => jumpUriToLiveFlow(state.drawerUri));
+
+  /* Render Header */
+  function renderHeader() {
+    const tr = t();
+    $("tabBtnFlow").textContent = tr.tabFlow;
+    $("tabBtnMap").textContent = tr.tabMap;
+    $("tabBtnDistill").textContent = tr.tabDistill;
+    $("drawerToFlowBtn").textContent = tr.openInFlow;
+    $("mapSearch").placeholder = tr.searchPh;
+    $("cosmosHint").textContent = tr.cosmosHint;
+    $("grpAll").textContent = tr.grpAll;
+    $("grpDocs").textContent = tr.colDocs;
+    $("grpRules").textContent = tr.colRules;
+    $("grpSkills").textContent = tr.colSkills;
+    $("grpShields").textContent = tr.colShields;
+    $("grpMem").textContent = tr.colMem;
+    $("lblCenterForce").textContent = tr.lblCenter;
+    $("lblRepelForce").textContent = tr.lblRepel;
+    $("lblLinkDist").textContent = tr.lblDist;
+    $("starReadBtn").textContent = tr.readSlice;
+    $("starFlowBtn").textContent = tr.openInFlow;
+    updateCosmosButtonsText();
+    applyTheme();
+
+    if (!state.snapshot) return;
+    const meta = state.snapshot.meta;
+    const mountNote = meta.mounts > 0 ? ` + ${meta.mounts} mounts` : "";
+    $("repoBadge").textContent = `${meta.repo_name}${mountNote} · ${meta.total_leaves} leaves`;
+
+    const flow = state.activeFlow || state.snapshot.live_flow.active;
+    if (flow && flow.metrics) {
+      const actKB = (flow.metrics.active_bytes / 1024).toFixed(1);
+      const totKB = (flow.metrics.total_bytes / 1024).toFixed(0);
+      $("savingsText").textContent = tr.savingsFmt(actKB, totKB, flow.metrics.saved_pct);
+    } else {
+      $("savingsText").textContent = `${(meta.total_vault_bytes / 1024).toFixed(0)} KB`;
+    }
+  }
+
+  /* ==================== TAB 1: LIVE FLOW ==================== */
+  function renderFlow() {
+    const tr = t();
+    if (!state.snapshot) return;
+    const recent = state.snapshot.live_flow.recent || [];
+    const flow = state.activeFlow || state.snapshot.live_flow.active;
+
+    const strip = $("recentStrip");
+    if (recent.length > 0) {
+      strip.innerHTML = `<span class="recent-label">${esc(tr.recentTurns)}</span>` + recent.map((ev, idx) => {
+        const isAct = flow && flow.source.uri === ev.source.uri && flow.ts === ev.ts;
+        return `<button class="turn-chip ${isAct ? "active" : ""}" data-ridx="${idx}">${esc(ev.source.short_name)}</button>`;
+      }).join("");
+      strip.querySelectorAll(".turn-chip").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.activeFlow = recent[Number(btn.dataset.ridx)];
+          renderHeader();
+          renderFlow();
+        });
+      });
+    } else if (flow) {
+      strip.innerHTML = `<span class="turn-chip active">${esc(tr.previewBadge)}: ${esc(flow.source.short_name)}</span>`;
+    } else {
+      strip.innerHTML = "";
+    }
+
+    if (!flow) {
+      $("flowCol1").innerHTML = "";
+      $("flowCol2").innerHTML = "";
+      $("flowCol3").innerHTML = "";
+      return;
+    }
+
+    const src = flow.source;
+    $("flowCol1").innerHTML = `
+      <div class="col-step-title">${esc(tr.step1)}</div>
+      <div class="f-card source-card" id="flowSrcCard" data-uri="${esc(src.uri)}">
+        <div class="f-card-title">📄 ${esc(src.short_name)}</div>
+        <div class="f-card-meta">${esc(src.branch)}:// · ${esc(tr.linesRead(src.lines_read))}</div>
+        ${src.snippet ? `<div class="f-snippet">${esc(src.snippet)}</div>` : ""}
+      </div>
+    `;
+
+    let col2Html = `<div class="col-step-title">${esc(tr.step2)}</div>`;
+    const recalled = flow.recalled || [];
+    const shields = flow.shields || [];
+    if (recalled.length === 0 && shields.length === 0) {
+      col2Html += `<div class="f-card"><div class="f-card-meta">${esc(tr.noRecalled)}</div></div>`;
+    } else {
+      recalled.forEach((rc, i) => {
+        const isRule = rc.branch === "rule";
+        const badgeText = rc.kind.includes("hebbian")
+          ? tr.coUsed(rc.coactivations || 1)
+          : (rc.kind.includes("explicit") ? tr.explicitTag : tr.innateTag);
+        const badgeCls = (rc.kind.includes("hebbian") || rc.kind.includes("explicit")) ? "blue" : "neutral";
+        col2Html += `
+          <div class="f-card ${isRule ? "rule-card" : ""}" data-flow-mid="${i}" data-badge="${esc(badgeText)}" data-bcls="${badgeCls}" data-uri="${esc(rc.uri)}">
+            <div class="f-card-title">${esc(rc.branch)}://${esc(rc.short_name)}</div>
+            <div class="f-card-meta">${esc(rc.summary || rc.reason)}</div>
+          </div>
+        `;
+      });
+      shields.forEach((sh, i) => {
+        col2Html += `
+          <div class="f-card shield-card" data-flow-shield="${i}" data-badge="${esc(tr.pitfallMatch)}" data-bcls="amber" data-uri="${esc(sh.uri)}">
+            <div class="f-card-title">🛡️ ${esc(tr.shieldPrefix)}${esc(sh.short_name)}</div>
+            <div class="f-card-meta">${esc(sh.hazard)}</div>
+          </div>
+        `;
+      });
+    }
+    $("flowCol2").innerHTML = col2Html;
+
+    let col3Html = `<div class="col-step-title">${esc(tr.step3)}</div>`;
+    const gates = flow.gates || [];
+    if (gates.length === 0) {
+      col3Html += `<div class="f-card"><div class="f-card-meta">${esc(tr.noGates)}</div></div>`;
+    } else {
+      gates.forEach((g, i) => {
+        col3Html += `
+          <div class="f-card gate-card" data-flow-gate="${i}">
+            <div class="f-card-title">⚡ ${esc(g.cmd)}</div>
+            <div class="gate-pill-tag">✓ ${esc(tr.gatePassed)}</div>
+          </div>
+        `;
+      });
+    }
+    $("flowCol3").innerHTML = col3Html;
+
+    document.querySelectorAll("#panelFlow .f-card[data-uri]").forEach((el) => {
+      el.addEventListener("click", () => openDrawer(el.dataset.uri));
+    });
+
+    requestAnimationFrame(drawFlowConnectors);
+  }
+
+  function cubicPath(x1, y1, x2, y2) {
+    const dx = Math.max(42, Math.abs(x2 - x1) * 0.52);
+    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  }
+
+  function drawFlowConnectors() {
+    if (state.activeTab !== "flow") return;
+    const svg = $("flowSvg");
+    const pills = $("flowPills");
+    svg.innerHTML = "";
+    pills.innerHTML = "";
+    if (window.innerWidth <= 1060) return;
+
+    const stageRect = $("flowStage").getBoundingClientRect();
+    const srcEl = $("flowSrcCard");
+    if (!srcEl || stageRect.width === 0) return;
+    const sRect = srcEl.getBoundingClientRect();
+    const sx = sRect.right - stageRect.left;
+    const sy = sRect.top + sRect.height / 2 - stageRect.top;
+
+    const midCards = document.querySelectorAll("#flowCol2 .f-card[data-bcls]");
+    let pathsHtml = "";
+    let pillsHtml = "";
+
+    midCards.forEach((card, idx) => {
+      const r = card.getBoundingClientRect();
+      const tx = r.left - stageRect.left;
+      const ty = r.top + r.height / 2 - stageRect.top;
+      const bcls = card.dataset.bcls;
+      const stroke = bcls === "amber" ? "var(--amber-line)" : (bcls === "blue" ? "var(--blue)" : "var(--line-strong)");
+      const width = bcls === "neutral" ? 1.8 : 2.5;
+      const d = cubicPath(sx, sy, tx, ty);
+      const pid = `fp_${idx}`;
+      pathsHtml += `<path id="${pid}" d="${d}" fill="none" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round"/>`;
+      if (bcls !== "neutral") {
+        pathsHtml += `<circle r="3.5" fill="${stroke}"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#${pid}"/></animateMotion></circle>`;
+      }
+      const mx = sx + (tx - sx) * 0.46;
+      const my = sy + (ty - sy) * 0.50;
+      pillsHtml += `<span class="edge-badge ${bcls}" style="left:${mx}px;top:${my}px;">${esc(card.dataset.badge)}</span>`;
+    });
+
+    const gateCards = document.querySelectorAll("#flowCol3 .f-card[data-flow-gate]");
+    const shieldCards = document.querySelectorAll("#flowCol2 .f-card[data-flow-shield]");
+    const anchorFrom = shieldCards.length > 0 ? shieldCards[0] : (midCards.length > 0 ? midCards[0] : null);
+    if (anchorFrom && gateCards.length > 0) {
+      const aRect = anchorFrom.getBoundingClientRect();
+      const ax = aRect.right - stageRect.left;
+      const ay = aRect.top + aRect.height / 2 - stageRect.top;
+      gateCards.forEach((gc) => {
+        const gRect = gc.getBoundingClientRect();
+        const gx = gRect.left - stageRect.left;
+        const gy = gRect.top + gRect.height / 2 - stageRect.top;
+        pathsHtml += `<path d="${cubicPath(ax, ay, gx, gy)}" fill="none" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round"/>`;
+      });
+    }
+
+    svg.innerHTML = pathsHtml;
+    pills.innerHTML = pillsHtml;
+  }
+
+  /* ==================== TAB 2: 2D OBSIDIAN FORCE GRAPH + NEURAL DISCHARGE ==================== */
+  const GROUP_COLORS = {
+    dark: {
+      docs: "#60a5fa",
+      rules: "#a78bfa",
+      skills: "#22d3ee",
+      shields: "#fbbf24",
+      mem_mcp: "#34d399"
+    },
+    light: {
+      docs: "#2563eb",
+      rules: "#7c3aed",
+      skills: "#0891b2",
+      shields: "#d97706",
+      mem_mcp: "#15803d"
+    }
+  };
+
+  const SECTOR_ANGLE = {
+    docs: 0.0,
+    rules: 1.25,
+    skills: 2.51,
+    shields: 3.77,
+    mem_mcp: 5.02
+  };
+
+  const graphSim = {
+    nodes: [],
+    nodeByUri: new Map(),
+    edges: [],
+    adj: new Map(),
+    ripples: [],
+    bolts: [],
+    alpha: 0.9,
+    alphaTarget: 0.0,
+    centerForce: 0.015,
+    repelForce: 760,
+    linkDist: 112,
+    camX: 0,
+    camY: 0,
+    camScale: 1.0,
+    width: 960,
+    height: 640,
+    dpr: 1,
+    draggingNode: null,
+    panning: false,
+    pointerDownX: 0,
+    pointerDownY: 0,
+    movedDuringDrag: false,
+    timelapse: {
+      active: false,
+      orderedUris: [],
+      revealedSet: new Set(),
+      cursor: 0,
+      lastSpawnAt: 0
+    },
+    replay: {
+      open: false,
+      playing: false,
+      loading: false,
+      windowMinutes: 30,
+      speed: 1,
+      events: [],
+      sessions: [],
+      sessionFilter: "",
+      totalRecorded: 0,
+      cursor: -1,
+      nextFireAt: 0,
+      activeUri: ""
+    },
+    rafId: 0
+  };
+
+  function resizeCosmosCanvas() {
+    const shell = $("cosmosShell");
+    const canvas = $("cosmosCanvas");
+    if (!shell || !canvas) return;
+    const rect = shell.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    graphSim.width = rect.width;
+    graphSim.height = rect.height;
+    graphSim.dpr = dpr;
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+  }
+
+  function screenToWorld(sx, sy) {
+    return {
+      x: (sx - graphSim.width / 2 - graphSim.camX) / graphSim.camScale,
+      y: (sy - graphSim.height / 2 - graphSim.camY) / graphSim.camScale
+    };
+  }
+
+  function rebuildGraphFromSnapshot(isFirstLoad) {
+    if (!state.snapshot) return;
+    const km = state.snapshot.knowledge_map;
+    const tr = t();
+
+    $("fltAll").textContent = tr.fltAll(km.counts.total);
+    $("fltActive").textContent = tr.fltActive(km.counts.active);
+    $("fltFading").textContent = tr.fltFading(km.counts.fading);
+    $("fltOrphan").textContent = tr.fltOrphan(km.counts.orphan);
+    $("pruneBtn").textContent = tr.sleepPrune;
+
+    const prevMap = graphSim.nodeByUri;
+    const nextNodes = [];
+    const nextMap = new Map();
+    const q = state.mapQuery.trim().toLowerCase();
+
+    const groups = ["docs", "rules", "skills", "shields", "mem_mcp"];
+    let idxCounter = 0;
+
+    groups.forEach((grp) => {
+      if (state.branchGroup !== "all" && state.branchGroup !== grp) return;
+      const items = km.columns[grp] || [];
+      items.forEach((item) => {
+        if (state.mapFilter !== "all" && item.status !== state.mapFilter) return;
+        if (state.repoFocus && !q && item.repo_local === false && !item.recently_active && Number(item.coactivations || 0) === 0) return;
+        if (q && !(`${item.short_name} ${item.subtitle} ${item.uri}`).toLowerCase().includes(q)) return;
+
+        const prev = prevMap.get(item.uri);
+        const deg = Number(item.degree || 0);
+        const co = Number(item.coactivations || 0);
+        const baseR = 3.0 + Math.min(5.2, Math.sqrt(deg) * 0.95 + Math.min(1.6, co * 0.35));
+
+        const golden = idxCounter * 2.3999632;
+        const sector = SECTOR_ANGLE[grp] || 0;
+        const spiralR = deg > 0
+          ? 42 + Math.sqrt(idxCounter + 1) * 28
+          : 210 + Math.sqrt(idxCounter + 1) * 24;
+        const initAngle = golden * 0.72 + sector * 0.28;
+
+        const node = {
+          uri: item.uri,
+          short_name: item.short_name,
+          title: item.title,
+          subtitle: item.subtitle || "",
+          branch: item.branch,
+          group: grp,
+          status: item.status,
+          days_left: item.days_left,
+          degree: deg,
+          coactivations: co,
+          mtime: Number(item.mtime || 0),
+          r: baseR,
+          x: prev ? prev.x : Math.cos(initAngle) * spiralR,
+          y: prev ? prev.y : Math.sin(initAngle) * spiralR,
+          vx: prev ? prev.vx : 0,
+          vy: prev ? prev.vy : 0,
+          fx: null,
+          fy: null,
+          energy: prev ? prev.energy : 0,
+          birthScale: prev ? prev.birthScale : 1.0
+        };
+        idxCounter += 1;
+        nextNodes.push(node);
+        nextMap.set(node.uri, node);
+      });
+    });
+
+    const nextEdges = [];
+    const nextAdj = new Map();
+    nextNodes.forEach((n) => nextAdj.set(n.uri, []));
+
+    (km.edges || []).forEach((e) => {
+      const sNode = nextMap.get(e.source);
+      const tNode = nextMap.get(e.target);
+      if (!sNode || !tNode) return;
+      const edgeObj = {
+        source: sNode,
+        target: tNode,
+        kind: e.kind,
+        weight: Number(e.weight || 0.7),
+        coactivations: Number(e.coactivations || 0),
+        reason: e.reason || "",
+        energy: 0
+      };
+      nextEdges.push(edgeObj);
+      nextAdj.get(sNode.uri).push({ other: tNode, edge: edgeObj });
+      nextAdj.get(tNode.uri).push({ other: sNode, edge: edgeObj });
+    });
+
+    graphSim.nodes = nextNodes;
+    graphSim.nodeByUri = nextMap;
+    graphSim.edges = nextEdges;
+    graphSim.adj = nextAdj;
+    graphSim.alpha = Math.max(graphSim.alpha, isFirstLoad ? 0.95 : 0.35);
+
+    if (isFirstLoad && nextNodes.length > 0) {
+      fitGraphCamera(nextNodes.length);
+    }
+    syncStarInspectorCard();
+    ensureAnimationLoop();
+  }
+
+  function fitGraphCamera(nodeCount) {
+    graphSim.camX = 0;
+    graphSim.camY = 0;
+    const count = nodeCount || graphSim.nodes.length || 20;
+    if (count > 180) graphSim.camScale = 0.72;
+    else if (count > 85) graphSim.camScale = 0.88;
+    else graphSim.camScale = 1.08;
+  }
+
+  /* ==================== 2D NEURAL DISCHARGE ENGINE ==================== */
+  function resolveGraphUri(rawUri, allowFallback = false) {
+    if (!rawUri) return "";
+    if (graphSim.nodeByUri.has(rawUri)) return rawUri;
+    const base = rawUri.split("#")[0];
+    if (graphSim.nodeByUri.has(base)) return base;
+    if (allowFallback && rawUri.startsWith("memory://")) {
+      if (graphSim.nodeByUri.has("mcp://memory")) return "mcp://memory";
+      const memNode = graphSim.nodes.find((n) => n.branch === "memory" || n.group === "mem_mcp");
+      if (memNode) return memNode.uri;
+    }
+    return "";
+  }
+
+  function fireNodeDischarge(rawUri, opts = {}) {
+    const uri = resolveGraphUri(rawUri);
+    const node = graphSim.nodeByUri.get(uri);
+    if (!node) return;
+    if (graphSim.timelapse.active && !graphSim.timelapse.revealedSet.has(uri)) return;
+
+    const hop = opts.hop || 0;
+    const allowCascade = opts.cascade !== false;
+    node.energy = Math.max(node.energy, hop === 0 ? 1.0 : 0.82);
+
+    // Somatic shockwave ring(s)
+    graphSim.ripples.push({
+      node,
+      r: node.r + 1,
+      maxR: hop === 0 ? node.r + 48 : node.r + 26,
+      alpha: hop === 0 ? 0.92 : 0.62,
+      kind: node.group === "shields" ? "amber" : "blue"
+    });
+    if (hop === 0) {
+      setTimeout(() => {
+        if (graphSim.nodeByUri.has(uri)) {
+          graphSim.ripples.push({
+            node,
+            r: node.r + 1,
+            maxR: node.r + 34,
+            alpha: 0.65,
+            kind: node.group === "shields" ? "amber" : "violet"
+          });
+        }
+      }, 110);
+    }
+
+    // Shoot action-potential bolts along connected synapses
+    const neighbors = graphSim.adj.get(uri) || [];
+    const maxBolts = hop === 0 ? 14 : 3;
+    let fired = 0;
+    for (let i = 0; i < neighbors.length && fired < maxBolts; i++) {
+      const { other, edge } = neighbors[i];
+      if (graphSim.timelapse.active && !graphSim.timelapse.revealedSet.has(other.uri)) continue;
+      if (hop > 0 && edge.kind === "innate" && neighbors.length > 3) continue;
+
+      edge.energy = Math.max(edge.energy, hop === 0 ? 1.0 : 0.68);
+      const isAmber = edge.kind === "antibody" || other.group === "shields" || node.group === "shields";
+      graphSim.bolts.push({
+        from: node,
+        to: other,
+        edge,
+        t: 0.0,
+        speed: (hop === 0 ? 0.025 : 0.030) + Math.random() * 0.007,
+        colorKind: isAmber ? "amber" : (edge.kind === "hebbian" || edge.kind === "explicit" ? "violet" : "blue"),
+        hop,
+        allowCascade
+      });
+      fired += 1;
+    }
+
+    ensureAnimationLoop();
+  }
+
+  function fireLiveFlowCircuit(flowObj) {
+    if (!flowObj || !flowObj.source) return;
+    const srcUri = resolveGraphUri(flowObj.source.uri, true);
+    const srcNode = srcUri ? graphSim.nodeByUri.get(srcUri) : null;
+    if (srcUri) {
+      fireNodeDischarge(srcUri, { cascade: true });
+    }
+    // Also light up recalled & antibody shields after realistic synaptic travel delay
+    const recalledList = (flowObj.recalled || []).map((r) => ({ uri: r.uri || r, isAmber: false, kind: r.kind || "hebbian" }));
+    const shieldList = (flowObj.shields || []).map((s) => ({ uri: s.uri || s, isAmber: true, kind: "antibody" }));
+    const targets = recalledList.concat(shieldList);
+    targets.forEach((item, i) => {
+      const resolved = resolveGraphUri(item.uri, true);
+      const dstNode = resolved ? graphSim.nodeByUri.get(resolved) : null;
+      if (srcNode && dstNode && srcNode !== dstNode) {
+        const edge = (graphSim.adj.get(srcUri) || []).find((x) => x.other === dstNode)?.edge || null;
+        if (edge) edge.energy = Math.max(edge.energy, 1.0);
+        graphSim.bolts.push({
+          from: srcNode,
+          to: dstNode,
+          edge,
+          t: 0.0,
+          speed: 0.028 + (i % 3) * 0.004,
+          colorKind: item.isAmber ? "amber" : (item.kind === "hebbian" || item.kind === "explicit" ? "violet" : "blue"),
+          hop: 1,
+          allowCascade: false
+        });
+      }
+      setTimeout(() => {
+        if (resolved) fireNodeDischarge(resolved, { hop: 1, cascade: false });
+      }, 260 + i * 90);
+    });
+    ensureAnimationLoop();
+  }
+
+  /* ==================== REAL TELEMETRY REPLAY ENGINE ==================== */
+  function fmtReplayClock(ts) {
+    if (!ts) return "--:--:--";
+    const d = new Date(ts * 1000);
+    const pad = (v) => String(v).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function computeReplayDelayMs(prevEv, nextEv, speed) {
+    if (!prevEv || !nextEv) return Math.round(900 / speed);
+    const realDeltaMs = Math.max(0, (nextEv.ts - prevEv.ts) * 1000);
+    // Compress real wall-clock intervals into readable visual rhythm (360ms..2200ms at 1x)
+    let baseMs;
+    if (realDeltaMs < 2000) {
+      baseMs = 420;
+    } else if (realDeltaMs < 60000) {
+      baseMs = 420 + ((realDeltaMs - 2000) / 58000) * 880;
+    } else {
+      baseMs = 1300 + Math.min(900, Math.log10(1 + realDeltaMs / 60000) * 600);
+    }
+    return Math.max(180, Math.round(baseMs / Math.max(0.5, speed)));
+  }
+
+  function fireReplayEvent(ev) {
+    if (!ev) return;
+    graphSim.replay.activeUri = resolveGraphUri(ev.uri, true);
+    fireLiveFlowCircuit({
+      source: { uri: ev.uri },
+      recalled: ev.recalled || [],
+      shields: ev.shields || []
+    });
+  }
+
+  function renderReplayDock() {
+    const tr = t();
+    const rp = graphSim.replay;
+    const dock = $("replayDock");
+    if (!dock) return;
+    dock.classList.toggle("open", rp.open);
+    const mapDock = $("mapDock");
+    if (mapDock) mapDock.classList.toggle("hidden-for-replay", rp.open);
+    if (!rp.open) rp.activeUri = "";
+
+    $("replayWinAll").textContent = tr.replayWinAll;
+    $("replaySpeedBtn").textContent = `${rp.speed}x`;
+    $("replayPlayBtn").textContent = rp.playing ? "⏸" : "▶";
+
+    const sessSel = $("replaySessionSelect");
+    if (sessSel) {
+      const opts = [`<option value="">${esc(tr.replayAllSess)}</option>`].concat(
+        (rp.sessions || []).map((s) => `<option value="${esc(s)}"${s === rp.sessionFilter ? " selected" : ""}>${esc(s)}</option>`)
+      );
+      sessSel.innerHTML = opts.join("");
+    }
+
+    document.querySelectorAll(".replay-win-chip").forEach((chip) => {
+      chip.classList.toggle("active", Number(chip.dataset.rmin) === rp.windowMinutes);
+    });
+
+    const total = rp.events.length;
+    const slider = $("replaySlider");
+    const trackWrap = $("replayTrackWrap");
+    const subRight = $("replaySubRight");
+    const metaRow = $("replayMetaRow");
+
+    if (rp.loading) {
+      trackWrap.style.opacity = "0.35";
+      subRight.style.display = "none";
+      metaRow.innerHTML = `<span style="color:var(--ink-ter)">${esc(tr.replayLoading)}</span>`;
+      updateCosmosButtonsText();
+      return;
+    }
+
+    if (total === 0) {
+      trackWrap.style.opacity = "0.28";
+      $("replayTrackFill").style.width = "0%";
+      $("replayThumb").style.left = "0%";
+      $("replayTicks").innerHTML = "";
+      subRight.style.display = "none";
+      const switchBtn = (rp.windowMinutes > 0 && rp.totalRecorded > 0)
+        ? `<button class="replay-pill-link" id="replaySwitchAllBtn">${esc(tr.replaySwitchAll(rp.totalRecorded))}</button>`
+        : "";
+      metaRow.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tr.replayEmpty(rp.windowMinutes))}</span>${switchBtn}`;
+      const btn = $("replaySwitchAllBtn");
+      if (btn) btn.addEventListener("click", () => loadReplayWindow(0, true));
+      updateCosmosButtonsText();
+      return;
+    }
+
+    trackWrap.style.opacity = "1";
+    subRight.style.display = "inline-flex";
+    const curIdx = Math.max(0, Math.min(total - 1, rp.cursor < 0 ? 0 : rp.cursor));
+    slider.min = "0";
+    slider.max = String(Math.max(0, total - 1));
+    slider.value = String(curIdx);
+    const pct = total > 1 ? (curIdx / (total - 1)) * 100 : 100;
+    $("replayTrackFill").style.width = `${pct.toFixed(1)}%`;
+    $("replayThumb").style.left = `${pct.toFixed(1)}%`;
+    const displayStep = rp.cursor >= 0 ? Math.min(total, rp.cursor + 1) : 0;
+    $("replayCounter").textContent = `${displayStep}/${total}`;
+
+    // Render real spike density ticks along the track
+    const t0 = rp.events[0].ts;
+    const tSpan = Math.max(1, rp.events[total - 1].ts - t0);
+    const tickStride = Math.max(1, Math.ceil(total / 48));
+    let ticksHtml = "";
+    for (let i = 0; i < total; i += tickStride) {
+      const e = rp.events[i];
+      const leftPct = total > 1 ? ((e.ts - t0) / tSpan) * 100 : 50;
+      const cls = "replay-tick" + (i <= curIdx ? " passed" : "") + ((e.shields || []).length > 0 ? " shield" : "");
+      ticksHtml += `<span class="${cls}" style="left:${leftPct.toFixed(1)}%"></span>`;
+    }
+    $("replayTicks").innerHTML = ticksHtml;
+
+    const ev = rp.events[curIdx];
+    const recCnt = (ev.recalled || []).length;
+    const shCnt = (ev.shields || []).length;
+    const synNote = (recCnt > 0 || shCnt > 0) ? ` · ${tr.replayRecalled(recCnt, shCnt)}` : "";
+    const doneTag = (!rp.playing && rp.cursor >= total - 1) ? ` · ${tr.replayDone}` : "";
+    metaRow.innerHTML = `
+      <div class="replay-ev-readout" id="replayEvReadout" title="${esc(ev.uri)}">
+        <span class="replay-live-dot"></span>
+        <span class="replay-ev-time">${esc(fmtReplayClock(ev.ts))}</span>
+        <span class="replay-ev-name">${esc(ev.short_name || ev.uri)}</span>
+        <span class="replay-ev-badge">${esc(ev.session_id)}${esc(synNote)}${esc(doneTag)}</span>
+      </div>
+    `;
+    const readout = $("replayEvReadout");
+    if (readout) {
+      readout.addEventListener("click", () => {
+        const resolved = resolveGraphUri(ev.uri, true);
+        if (resolved) {
+          state.selectedMapUri = resolved;
+          syncStarInspectorCard();
+        }
+        fireReplayEvent(ev);
+      });
+    }
+    updateCosmosButtonsText();
+  }
+
+  async function loadReplayWindow(minutes, autoPlay = true) {
+    const rp = graphSim.replay;
+    rp.windowMinutes = Number(minutes);
+    rp.loading = true;
+    rp.playing = false;
+    rp.events = [];
+    rp.cursor = -1;
+    renderReplayDock();
+    try {
+      const qRoot = state.currentRoot ? `&root=${encodeURIComponent(state.currentRoot)}` : "";
+      const qSess = rp.sessionFilter ? `&session=${encodeURIComponent(rp.sessionFilter)}` : "";
+      const res = await fetch(`/api/replay?minutes=${encodeURIComponent(rp.windowMinutes)}&limit=300${qRoot}${qSess}`);
+      const data = await res.json();
+      rp.events = Array.isArray(data.events) ? data.events : [];
+      rp.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      rp.totalRecorded = Number(data.total_recorded || rp.events.length);
+      rp.loading = false;
+      if (rp.events.length > 0 && autoPlay) {
+        if (graphSim.timelapse.active) {
+          graphSim.timelapse.active = false;
+          graphSim.timelapse.revealedSet.clear();
+        }
+        rp.cursor = 0;
+        rp.playing = true;
+        fireReplayEvent(rp.events[0]);
+        if (rp.events.length > 1) {
+          rp.nextFireAt = performance.now() + computeReplayDelayMs(rp.events[0], rp.events[1], rp.speed);
+        } else {
+          rp.playing = false;
+        }
+        ensureAnimationLoop();
+      }
+    } catch (_) {
+      rp.loading = false;
+    }
+    renderReplayDock();
+  }
+
+  function stepReplay(now) {
+    const rp = graphSim.replay;
+    if (!rp.open || !rp.playing || rp.events.length === 0) return;
+    if (now < rp.nextFireAt) return;
+    const nextIdx = rp.cursor + 1;
+    if (nextIdx >= rp.events.length) {
+      rp.playing = false;
+      renderReplayDock();
+      return;
+    }
+    rp.cursor = nextIdx;
+    fireReplayEvent(rp.events[nextIdx]);
+    if (nextIdx + 1 < rp.events.length) {
+      rp.nextFireAt = now + computeReplayDelayMs(rp.events[nextIdx], rp.events[nextIdx + 1], rp.speed);
+    } else {
+      rp.playing = false;
+    }
+    renderReplayDock();
+  }
+
+  function scrubReplayTo(idx) {
+    const rp = graphSim.replay;
+    if (rp.events.length === 0) return;
+    const clamped = Math.max(0, Math.min(rp.events.length - 1, Number(idx)));
+    rp.cursor = clamped;
+    fireReplayEvent(rp.events[clamped]);
+    if (rp.playing && clamped + 1 < rp.events.length) {
+      rp.nextFireAt = performance.now() + computeReplayDelayMs(rp.events[clamped], rp.events[clamped + 1], rp.speed);
+    }
+    renderReplayDock();
+  }
+
+  function toggleReplayDock() {
+    const rp = graphSim.replay;
+    if (rp.open) {
+      rp.open = false;
+      rp.playing = false;
+      renderReplayDock();
+    } else {
+      rp.open = true;
+      loadReplayWindow(rp.windowMinutes, true);
+    }
+  }
+
+  /* ==================== OBSIDIAN TIMELAPSE ENGINE ==================== */
+  function startOrStopTimelapse() {
+    const tl = graphSim.timelapse;
+    if (tl.active) {
+      tl.active = false;
+      tl.revealedSet.clear();
+      updateCosmosButtonsText();
+      return;
+    }
+    if (graphSim.nodes.length === 0) return;
+
+    // Sort chronologically (oldest mtime first, then hubs first for tie-break)
+    const sorted = graphSim.nodes.slice().sort((a, b) => {
+      const ma = a.mtime > 0 ? a.mtime : Number.MAX_SAFE_INTEGER;
+      const mb = b.mtime > 0 ? b.mtime : Number.MAX_SAFE_INTEGER;
+      if (ma !== mb) return ma - mb;
+      return b.degree - a.degree;
+    });
+
+    sorted.forEach((n, idx) => {
+      const ang = idx * 2.3999632;
+      const rad = 16 + Math.sqrt(idx + 1) * 14;
+      n.x = Math.cos(ang) * rad;
+      n.y = Math.sin(ang) * rad;
+      n.vx = 0;
+      n.vy = 0;
+      n.birthScale = 0.08;
+      n.energy = 0;
+    });
+
+    if (graphSim.replay.open) {
+      graphSim.replay.playing = false;
+      renderReplayDock();
+    }
+    tl.orderedUris = sorted.map((n) => n.uri);
+    tl.revealedSet = new Set();
+    tl.cursor = 0;
+    tl.lastSpawnAt = 0;
+    tl.active = true;
+    state.selectedMapUri = "";
+    syncStarInspectorCard();
+    fitGraphCamera(sorted.length);
+    graphSim.alpha = 0.92;
+    updateCosmosButtonsText();
+    ensureAnimationLoop();
+  }
+
+  function stepTimelapse(now) {
+    const tl = graphSim.timelapse;
+    if (!tl.active) return;
+    const total = tl.orderedUris.length;
+    if (tl.cursor >= total) {
+      tl.active = false;
+      tl.revealedSet.clear();
+      updateCosmosButtonsText();
+      return;
+    }
+
+    // Target ~6.5 seconds total timelapse regardless of vault size
+    const batchSize = Math.max(1, Math.ceil(total / 130));
+    const intervalMs = total < 50 ? 95 : 46;
+    if (now - tl.lastSpawnAt < intervalMs) return;
+    tl.lastSpawnAt = now;
+
+    for (let b = 0; b < batchSize && tl.cursor < total; b++) {
+      const u = tl.orderedUris[tl.cursor++];
+      tl.revealedSet.add(u);
+      const node = graphSim.nodeByUri.get(u);
+      if (node) {
+        node.birthScale = 0.18;
+        node.energy = 0.95;
+        graphSim.ripples.push({
+          node,
+          r: node.r,
+          maxR: node.r + 28,
+          alpha: 0.75,
+          kind: node.group === "shields" ? "amber" : "blue"
+        });
+        const nbrs = graphSim.adj.get(u) || [];
+        for (let k = 0; k < nbrs.length && k < 4; k++) {
+          const { other, edge } = nbrs[k];
+          if (tl.revealedSet.has(other.uri)) {
+            edge.energy = 0.95;
+            graphSim.bolts.push({
+              from: node,
+              to: other,
+              edge,
+              t: 0,
+              speed: 0.042,
+              colorKind: edge.kind === "antibody" ? "amber" : "blue",
+              hop: 1,
+              allowCascade: false
+            });
+          }
+        }
+      }
+    }
+    graphSim.alpha = Math.max(graphSim.alpha, 0.58);
+    updateCosmosButtonsText();
+  }
+
+  function updateCosmosButtonsText() {
+    const tr = t();
+    const tl = graphSim.timelapse;
+    if (tl.active && tl.orderedUris.length > 0) {
+      const pct = Math.min(100, Math.round((tl.cursor / tl.orderedUris.length) * 100));
+      $("timelapseBtn").textContent = tr.timelapseRun(pct);
+      $("timelapseBtn").classList.add("amber-active");
+    } else {
+      $("timelapseBtn").textContent = tr.timelapseIdle;
+      $("timelapseBtn").classList.remove("amber-active");
+    }
+    const rp = graphSim.replay;
+    const rpCur = rp.cursor >= 0 ? Math.min(rp.events.length, rp.cursor + 1) : 0;
+    $("replayBtn").textContent = rp.open ? tr.replayActive(rpCur, rp.events.length) : tr.replayIdle;
+    $("replayBtn").classList.toggle("active", rp.open);
+    const rfBtn = $("repoFocusBtn");
+    if (rfBtn) {
+      rfBtn.textContent = state.repoFocus ? tr.repoFocusOn : tr.repoFocusOff;
+      rfBtn.classList.toggle("active", state.repoFocus);
+    }
+  }
+
+  /* ==================== 60FPS PHYSICS + HI-DPI CANVAS RENDERER ==================== */
+  function stepGraphPhysics(now) {
+    stepTimelapse(now);
+    stepReplay(now);
+
+    const activeNodes = graphSim.timelapse.active
+      ? graphSim.nodes.filter((n) => graphSim.timelapse.revealedSet.has(n.uri))
+      : graphSim.nodes;
+
+    const N = activeNodes.length;
+    const alpha = graphSim.alpha;
+
+    if (N > 0 && alpha > 0.002) {
+      const cStr = graphSim.centerForce;
+      const repStr = graphSim.repelForce;
+      const targetDist = graphSim.linkDist;
+
+      // 1. Center gravity + subtle sector cohesion + orphan orbital containment
+      for (let i = 0; i < N; i++) {
+        const n = activeNodes[i];
+        if (n.birthScale < 1.0) n.birthScale = Math.min(1.0, n.birthScale + 0.09);
+        if (n.fx != null) {
+          n.x = n.fx;
+          n.y = n.fy;
+          n.vx = 0;
+          n.vy = 0;
+          continue;
+        }
+        const grav = n.degree === 0 ? cStr * 1.15 : cStr * 0.78;
+        n.vx -= n.x * grav * alpha;
+        n.vy -= n.y * grav * alpha;
+
+        // Soft sector bias so branch constellations stay readable
+        const sec = SECTOR_ANGLE[n.group] || 0;
+        const idealR = n.degree === 0 ? 210 : 75;
+        n.vx += (Math.cos(sec) * idealR - n.x) * 0.0035 * alpha;
+        n.vy += (Math.sin(sec) * idealR - n.y) * 0.0035 * alpha;
+      }
+
+      // 2. Pairwise Coulomb repulsion + gentle hard-body collision separation
+      const stride = N > 340 ? 2 : 1;
+      for (let i = 0; i < N; i++) {
+        const a = activeNodes[i];
+        for (let j = i + 1; j < N; j += stride) {
+          const b = activeNodes[j];
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let d2 = dx * dx + dy * dy;
+          if (d2 > 140000) continue;
+          if (d2 < 36) {
+            dx = (Math.random() - 0.5) * 6 + dx;
+            dy = (Math.random() - 0.5) * 6 + dy;
+            d2 = Math.max(36, dx * dx + dy * dy);
+          }
+          const dist = Math.sqrt(d2);
+          const force = (repStr * stride * alpha) / Math.max(180, d2);
+          let fx = dx * force;
+          let fy = dy * force;
+          const minSep = a.r + b.r + 18;
+          if (dist < minSep) {
+            const push = ((minSep - dist) / dist) * 0.38;
+            fx += dx * push;
+            fy += dy * push;
+          }
+          if (a.fx == null) { a.vx -= fx; a.vy -= fy; }
+          if (b.fx == null) { b.vx += fx; b.vy += fy; }
+        }
+      }
+
+      // 3. Hooke spring attraction along synapses (degree-normalized so dense cliques don't collapse)
+      const edges = graphSim.edges;
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i];
+        if (graphSim.timelapse.active) {
+          if (!graphSim.timelapse.revealedSet.has(e.source.uri) || !graphSim.timelapse.revealedSet.has(e.target.uri)) {
+            continue;
+          }
+        }
+        const s = e.source;
+        const d = e.target;
+        const dx = d.x - s.x;
+        const dy = d.y - s.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        const strong = e.kind === "explicit" || e.kind === "hebbian" || e.kind === "antibody";
+        const rest = strong ? targetDist * 0.88 : targetDist * 1.22;
+        const degNorm = 1 / Math.sqrt(Math.max(1, Math.min(s.degree || 1, d.degree || 1)));
+        const k = (strong ? 0.068 : 0.032) * degNorm;
+        const pull = ((dist - rest) / dist) * k * Math.max(0.18, alpha);
+        const px = dx * pull;
+        const py = dy * pull;
+        if (s.fx == null) { s.vx += px; s.vy += py; }
+        if (d.fx == null) { d.vx -= px; d.vy -= py; }
+      }
+
+      // 4. Integrate velocities with silky damping
+      for (let i = 0; i < N; i++) {
+        const n = activeNodes[i];
+        if (n.fx != null) continue;
+        n.vx *= 0.77;
+        n.vy *= 0.77;
+        const maxV = 18;
+        if (n.vx > maxV) n.vx = maxV;
+        if (n.vx < -maxV) n.vx = -maxV;
+        if (n.vy > maxV) n.vy = maxV;
+        if (n.vy < -maxV) n.vy = -maxV;
+        n.x += n.vx;
+        n.y += n.vy;
+      }
+
+      const floorAlpha = graphSim.draggingNode ? 0.35 : 0.003;
+      graphSim.alpha += (Math.max(graphSim.alphaTarget, floorAlpha) - graphSim.alpha) * 0.032;
+    }
+
+    // Step neural energy decay, shockwave ripples & traveling bolts
+    for (let i = 0; i < graphSim.nodes.length; i++) {
+      const n = graphSim.nodes[i];
+      if (n.energy > 0.004) n.energy *= 0.955;
+      else n.energy = 0;
+    }
+    for (let i = 0; i < graphSim.edges.length; i++) {
+      const e = graphSim.edges[i];
+      if (e.energy > 0.004) e.energy *= 0.945;
+      else e.energy = 0;
+    }
+
+    for (let i = graphSim.ripples.length - 1; i >= 0; i--) {
+      const rp = graphSim.ripples[i];
+      rp.r += (rp.maxR - rp.r) * 0.11 + 0.55;
+      rp.alpha *= 0.925;
+      if (rp.alpha < 0.025 || rp.r >= rp.maxR) {
+        graphSim.ripples.splice(i, 1);
+      }
+    }
+
+    for (let i = graphSim.bolts.length - 1; i >= 0; i--) {
+      const b = graphSim.bolts[i];
+      b.t += b.speed;
+      if (b.t >= 1.0) {
+        b.to.energy = Math.max(b.to.energy, 0.86);
+        graphSim.ripples.push({
+          node: b.to,
+          r: b.to.r,
+          maxR: b.to.r + 22,
+          alpha: 0.65,
+          kind: b.colorKind
+        });
+        if (b.allowCascade && b.hop === 0) {
+          fireNodeDischarge(b.to.uri, { hop: 1, cascade: false });
+        }
+        graphSim.bolts.splice(i, 1);
+      }
+    }
+  }
+
+  function drawStarGraph() {
+    const canvas = $("cosmosCanvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const w = graphSim.width;
+    const h = graphSim.height;
+    const dpr = graphSim.dpr;
+    const dark = isDarkTheme();
+    const palette = dark ? GROUP_COLORS.dark : GROUP_COLORS.light;
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 1. Deep Obsidian / Warm Alabaster radial cosmos backdrop
+    const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.48, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+    if (dark) {
+      bgGrad.addColorStop(0, "#121622");
+      bgGrad.addColorStop(0.55, "#0b0e15");
+      bgGrad.addColorStop(1, "#07090e");
+    } else {
+      bgGrad.addColorStop(0, "#faf8f3");
+      bgGrad.addColorStop(0.65, "#f3f0e8");
+      bgGrad.addColorStop(1, "#eae5da");
+    }
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // World camera transform
+    ctx.translate(w / 2 + graphSim.camX, h / 2 + graphSim.camY);
+    ctx.scale(graphSim.camScale, graphSim.camScale);
+
+    const focusUri = state.hoveredMapUri || state.selectedMapUri;
+    const focusNeighbors = new Set();
+    if (focusUri) {
+      focusNeighbors.add(focusUri);
+      const nbrs = graphSim.adj.get(focusUri) || [];
+      for (let i = 0; i < nbrs.length; i++) focusNeighbors.add(nbrs[i].other.uri);
+    }
+
+    // 2. Draw Synapses & Antibody Filaments
+    const edges = graphSim.edges;
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      if (graphSim.timelapse.active) {
+        if (!graphSim.timelapse.revealedSet.has(e.source.uri) || !graphSim.timelapse.revealedSet.has(e.target.uri)) {
+          continue;
+        }
+      }
+      const isFocusedEdge = focusUri && (e.source.uri === focusUri || e.target.uri === focusUri);
+      const isDimmed = focusUri && !isFocusedEdge && e.energy < 0.08;
+
+      const isAb = e.kind === "antibody";
+      const isHeb = e.kind === "hebbian" || e.kind === "explicit";
+      let alpha = isDimmed ? 0.045 : (isFocusedEdge ? 0.86 : (isAb || isHeb ? 0.34 : 0.17));
+      alpha = Math.min(0.98, alpha + e.energy * 0.68);
+
+      ctx.beginPath();
+      ctx.moveTo(e.source.x, e.source.y);
+      ctx.lineTo(e.target.x, e.target.y);
+
+      if (isAb) {
+        ctx.strokeStyle = dark ? `rgba(251, 191, 36, ${alpha})` : `rgba(217, 119, 6, ${alpha})`;
+      } else if (e.energy > 0.12 || isFocusedEdge) {
+        ctx.strokeStyle = isHeb
+          ? (dark ? `rgba(167, 139, 250, ${alpha})` : `rgba(124, 58, 237, ${alpha})`)
+          : (dark ? `rgba(96, 165, 250, ${alpha})` : `rgba(37, 99, 235, ${alpha})`);
+      } else {
+        ctx.strokeStyle = dark ? `rgba(165, 180, 208, ${alpha})` : `rgba(60, 68, 82, ${alpha})`;
+      }
+
+      const baseW = isFocusedEdge ? 1.85 : (isAb || isHeb ? 1.25 : 0.85);
+      ctx.lineWidth = (baseW + e.energy * 1.65) / Math.pow(graphSim.camScale, 0.35);
+      ctx.stroke();
+    }
+
+    // 3. Draw Traveling Neural Action-Potential Comet Bolts
+    for (let i = 0; i < graphSim.bolts.length; i++) {
+      const b = graphSim.bolts[i];
+      const sx = b.from.x;
+      const sy = b.from.y;
+      const dx = b.to.x - sx;
+      const dy = b.to.y - sy;
+
+      const rgb = b.colorKind === "amber"
+        ? "251, 191, 36"
+        : (b.colorKind === "violet" ? "167, 139, 250" : "96, 165, 250");
+
+      // Tapered luminous comet tail
+      const tailLen = 0.17;
+      const tStart = Math.max(0, b.t - tailLen);
+      const x0 = sx + dx * tStart;
+      const y0 = sy + dy * tStart;
+      const x1 = sx + dx * b.t;
+      const y1 = sy + dy * b.t;
+
+      const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+      grad.addColorStop(0, `rgba(${rgb}, 0)`);
+      grad.addColorStop(0.7, `rgba(${rgb}, 0.72)`);
+      grad.addColorStop(1, dark ? "rgba(255, 255, 255, 0.98)" : `rgba(${rgb}, 1)`);
+
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 2.8 / Math.pow(graphSim.camScale, 0.35);
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      // Bright spark head
+      ctx.beginPath();
+      ctx.arc(x1, y1, 2.7 / Math.pow(graphSim.camScale, 0.35), 0, Math.PI * 2);
+      ctx.fillStyle = dark ? "#ffffff" : `rgb(${rgb})`;
+      ctx.fill();
+    }
+
+    // 4. Draw Expanding Somatic Shockwave Ripples
+    for (let i = 0; i < graphSim.ripples.length; i++) {
+      const rp = graphSim.ripples[i];
+      const rgb = rp.kind === "amber"
+        ? "251, 191, 36"
+        : (rp.kind === "violet" ? "167, 139, 250" : "96, 165, 250");
+      ctx.beginPath();
+      ctx.arc(rp.node.x, rp.node.y, rp.r, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(${rgb}, ${rp.alpha})`;
+      ctx.lineWidth = 1.6 / Math.pow(graphSim.camScale, 0.35);
+      ctx.stroke();
+    }
+
+    // 5. Draw Star Nodes & Collision-Free Zoom-LOD Labels
+    const nodes = graphSim.nodes;
+    const invScale = 1 / Math.pow(graphSim.camScale, 0.42);
+    const replayDimActive = graphSim.replay.open && Boolean(graphSim.replay.activeUri);
+    const labelCandidates = [];
+
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (graphSim.timelapse.active && !graphSim.timelapse.revealedSet.has(n.uri)) continue;
+
+      const inFocus = !focusUri || focusNeighbors.has(n.uri);
+      const isSelected = n.uri === state.selectedMapUri;
+      const isHovered = n.uri === state.hoveredMapUri;
+      const isReplaySpotlight = graphSim.replay.open && graphSim.replay.activeUri === n.uri;
+      const rad = n.r * n.birthScale;
+      const col = palette[n.group] || palette.docs;
+
+      let nodeAlpha = inFocus || n.energy > 0.12 ? 0.92 : 0.14;
+      if (replayDimActive && !isReplaySpotlight && !isSelected && !isHovered && n.energy <= 0.08) {
+        nodeAlpha = Math.min(nodeAlpha, 0.24);
+      }
+      ctx.globalAlpha = nodeAlpha;
+
+      // Excitation plasma halo ONLY when discharging, selected, hovered, or replay spotlighted
+      const glowStrength = Math.max(isSelected || isHovered || isReplaySpotlight ? 0.62 : 0, n.energy);
+      if (glowStrength > 0.05) {
+        const haloR = rad * (2.1 + glowStrength * 2.0);
+        const halo = ctx.createRadialGradient(n.x, n.y, rad * 0.35, n.x, n.y, haloR);
+        halo.addColorStop(0, col + (dark ? "88" : "52"));
+        halo.addColorStop(1, col + "00");
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, haloR, 0, Math.PI * 2);
+        ctx.fillStyle = halo;
+        ctx.fill();
+      }
+
+      // Fading dashed ring
+      if (n.status === "fading") {
+        ctx.save();
+        ctx.setLineDash([2.5, 2.5]);
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, rad + 3.2, 0, Math.PI * 2);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Core star body
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, rad, 0, Math.PI * 2);
+      ctx.fillStyle = n.energy > 0.55 && dark ? "#ffffff" : col;
+      ctx.fill();
+
+      if (isSelected || isHovered || isReplaySpotlight || !dark) {
+        ctx.lineWidth = (isSelected || isReplaySpotlight ? 2.0 : 1.1) * invScale;
+        ctx.strokeStyle = (isSelected || isReplaySpotlight)
+          ? (dark ? "#ffffff" : "#18191b")
+          : (dark ? "rgba(255,255,255,0.8)" : "#ffffff");
+        ctx.stroke();
+      }
+
+      // Queue label candidate with priority for collision-free placement
+      const wantsLabel =
+        isSelected ||
+        isHovered ||
+        isReplaySpotlight ||
+        n.energy > 0.25 ||
+        (focusUri && focusNeighbors.has(n.uri)) ||
+        (!replayDimActive && (
+          n.degree >= 12 ||
+          (graphSim.camScale >= 1.25 && n.degree >= 4) ||
+          graphSim.camScale >= 1.85 ||
+          nodes.length <= 30
+        ));
+
+      if (wantsLabel && inFocus) {
+        const prio = (isSelected || isHovered || isReplaySpotlight)
+          ? 1000
+          : (n.energy > 0.25 ? 500 + n.energy * 100 : n.degree);
+        labelCandidates.push({ n, rad, isSelected, isHovered, isReplaySpotlight, prio });
+      }
+    }
+
+    // Collision-free screen-space label placement (highest priority wins, zero overlap!)
+    labelCandidates.sort((a, b) => b.prio - a.prio);
+    const placedBoxes = [];
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (let i = 0; i < labelCandidates.length; i++) {
+      const { n, rad, isSelected, isHovered, isReplaySpotlight } = labelCandidates[i];
+      const emphasized = isSelected || isHovered || isReplaySpotlight;
+      const fontPx = Math.max(9.5, Math.min(13.0, (10.5 + (emphasized ? 1.5 : 0)) * invScale));
+      ctx.font = `${emphasized ? 620 : 480} ${fontPx.toFixed(1)}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+      const label = n.short_name.length > 26 ? n.short_name.slice(0, 24) + "…" : n.short_name;
+      const ly = n.y + rad + 4 * invScale;
+      const textW = ctx.measureText(label).width;
+      const box = {
+        x0: n.x - textW * 0.5 - 5 * invScale,
+        x1: n.x + textW * 0.5 + 5 * invScale,
+        y0: ly - 2 * invScale,
+        y1: ly + fontPx + 3 * invScale
+      };
+      let overlaps = false;
+      if (!isSelected && !isHovered && !isReplaySpotlight) {
+        for (let k = 0; k < placedBoxes.length; k++) {
+          const b = placedBoxes[k];
+          if (box.x0 < b.x1 && box.x1 > b.x0 && box.y0 < b.y1 && box.y1 > b.y0) {
+            overlaps = true;
+            break;
+          }
+        }
+      }
+      if (overlaps) continue;
+      placedBoxes.push(box);
+
+      ctx.globalAlpha = emphasized || n.energy > 0.2 ? 0.98 : 0.82;
+      ctx.fillStyle = isReplaySpotlight
+        ? (dark ? "#93c5fd" : "#0071e3")
+        : (dark ? "rgba(236, 238, 243, 0.92)" : "rgba(24, 25, 27, 0.88)");
+      ctx.fillText(label, n.x, ly);
+    }
+
+    ctx.globalAlpha = 1.0;
+    ctx.restore();
+  }
+
+  function ensureAnimationLoop() {
+    if (graphSim.rafId) return;
+    const tick = (now) => {
+      if (state.activeTab !== "map") {
+        graphSim.rafId = 0;
+        return;
+      }
+      stepGraphPhysics(now);
+      drawStarGraph();
+      graphSim.rafId = requestAnimationFrame(tick);
+    };
+    graphSim.rafId = requestAnimationFrame(tick);
+  }
+
+  /* ==================== CANVAS POINTER INTERACTIONS ==================== */
+  function hitTestStar(sx, sy) {
+    const wpt = screenToWorld(sx, sy);
+    const pad = 6 / graphSim.camScale;
+    for (let i = graphSim.nodes.length - 1; i >= 0; i--) {
+      const n = graphSim.nodes[i];
+      if (graphSim.timelapse.active && !graphSim.timelapse.revealedSet.has(n.uri)) continue;
+      const dx = wpt.x - n.x;
+      const dy = wpt.y - n.y;
+      const hitR = n.r + pad;
+      if (dx * dx + dy * dy <= hitR * hitR) return n;
+    }
+    return null;
+  }
+
+  function syncStarInspectorCard() {
+    const card = $("starCard");
+    const node = state.selectedMapUri ? graphSim.nodeByUri.get(state.selectedMapUri) : null;
+    if (!node) {
+      card.classList.remove("open");
+      return;
+    }
+    const tr = t();
+    const icon = node.group === "shields" ? "🛡️ " : (node.group === "rules" ? "📏 " : (node.group === "skills" ? "⚡ " : "✦ "));
+    $("starCardTitle").textContent = icon + node.short_name;
+    $("starCardUri").textContent = `${node.uri} · ${tr.linksCount(node.degree, node.coactivations)}`;
+    const decayNote = node.status === "fading" && node.days_left != null ? ` (${tr.fadingLeft(node.days_left)})` : "";
+    $("starCardSub").textContent = (node.subtitle || node.title || "") + decayNote;
+    card.classList.add("open");
+  }
+
+  function bindCosmosInteractions() {
+    const canvas = $("cosmosCanvas");
+
+    canvas.addEventListener("pointerdown", (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = ev.clientX - rect.left;
+      const sy = ev.clientY - rect.top;
+      graphSim.pointerDownX = sx;
+      graphSim.pointerDownY = sy;
+      graphSim.movedDuringDrag = false;
+      $("forcesPopover").classList.remove("open");
+
+      const hit = hitTestStar(sx, sy);
+      if (hit) {
+        graphSim.draggingNode = hit;
+        hit.fx = hit.x;
+        hit.fy = hit.y;
+        graphSim.alpha = Math.max(graphSim.alpha, 0.52);
+        canvas.classList.add("dragging");
+      } else {
+        graphSim.panning = true;
+        canvas.classList.add("dragging");
+      }
+      canvas.setPointerCapture(ev.pointerId);
+    });
+
+    canvas.addEventListener("pointermove", (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = ev.clientX - rect.left;
+      const sy = ev.clientY - rect.top;
+
+      if (graphSim.draggingNode) {
+        if (Math.hypot(sx - graphSim.pointerDownX, sy - graphSim.pointerDownY) > 3) {
+          graphSim.movedDuringDrag = true;
+        }
+        const wpt = screenToWorld(sx, sy);
+        graphSim.draggingNode.fx = wpt.x;
+        graphSim.draggingNode.fy = wpt.y;
+        graphSim.alpha = Math.max(graphSim.alpha, 0.45);
+        return;
+      }
+
+      if (graphSim.panning) {
+        const dx = sx - graphSim.pointerDownX;
+        const dy = sy - graphSim.pointerDownY;
+        if (Math.hypot(dx, dy) > 3) graphSim.movedDuringDrag = true;
+        graphSim.camX += dx;
+        graphSim.camY += dy;
+        graphSim.pointerDownX = sx;
+        graphSim.pointerDownY = sy;
+        return;
+      }
+
+      const hit = hitTestStar(sx, sy);
+      const nextHover = hit ? hit.uri : "";
+      if (nextHover !== state.hoveredMapUri) {
+        state.hoveredMapUri = nextHover;
+        canvas.classList.toggle("pointer", Boolean(hit));
+      }
+    });
+
+    const endPointer = (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = ev.clientX - rect.left;
+      const sy = ev.clientY - rect.top;
+
+      if (graphSim.draggingNode) {
+        const clickedNode = graphSim.draggingNode;
+        clickedNode.fx = null;
+        clickedNode.fy = null;
+        graphSim.draggingNode = null;
+        if (!graphSim.movedDuringDrag) {
+          state.selectedMapUri = state.selectedMapUri === clickedNode.uri ? "" : clickedNode.uri;
+          syncStarInspectorCard();
+          fireNodeDischarge(clickedNode.uri, { cascade: true });
+        }
+      } else if (graphSim.panning) {
+        graphSim.panning = false;
+        if (!graphSim.movedDuringDrag && !hitTestStar(sx, sy)) {
+          state.selectedMapUri = "";
+          syncStarInspectorCard();
+        }
+      }
+      canvas.classList.remove("dragging");
+    };
+
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
+    canvas.addEventListener("pointerleave", () => {
+      if (!graphSim.draggingNode) state.hoveredMapUri = "";
+    });
+
+    canvas.addEventListener("dblclick", (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const hit = hitTestStar(ev.clientX - rect.left, ev.clientY - rect.top);
+      if (hit) openDrawer(hit.uri);
+    });
+
+    canvas.addEventListener("wheel", (ev) => {
+      ev.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const sx = ev.clientX - rect.left;
+      const sy = ev.clientY - rect.top;
+      const before = screenToWorld(sx, sy);
+      const zoomFactor = Math.exp(-ev.deltaY * 0.0014);
+      const nextScale = Math.max(0.22, Math.min(4.2, graphSim.camScale * zoomFactor));
+      graphSim.camScale = nextScale;
+      graphSim.camX = sx - graphSim.width / 2 - before.x * nextScale;
+      graphSim.camY = sy - graphSim.height / 2 - before.y * nextScale;
+    }, { passive: false });
+
+    // HUD Controls
+    $("repoFocusBtn").addEventListener("click", () => {
+      state.repoFocus = !state.repoFocus;
+      updateCosmosButtonsText();
+      rebuildGraphFromSnapshot(true);
+    });
+    $("timelapseBtn").addEventListener("click", startOrStopTimelapse);
+    $("replayBtn").addEventListener("click", toggleReplayDock);
+    $("replaySessionSelect").addEventListener("change", (ev) => {
+      graphSim.replay.sessionFilter = ev.target.value || "";
+      loadReplayWindow(graphSim.replay.windowMinutes, true);
+    });
+    $("replayCloseBtn").addEventListener("click", () => {
+      graphSim.replay.open = false;
+      graphSim.replay.playing = false;
+      renderReplayDock();
+    });
+    $("replayPlayBtn").addEventListener("click", () => {
+      const rp = graphSim.replay;
+      if (rp.events.length === 0) {
+        loadReplayWindow(rp.windowMinutes, true);
+        return;
+      }
+      if (rp.playing) {
+        rp.playing = false;
+      } else {
+        if (rp.cursor < 0 || rp.cursor >= rp.events.length - 1) {
+          rp.cursor = 0;
+          fireReplayEvent(rp.events[0]);
+        }
+        rp.playing = rp.events.length > 1;
+        if (rp.playing) {
+          rp.nextFireAt = performance.now() + computeReplayDelayMs(rp.events[rp.cursor], rp.events[rp.cursor + 1], rp.speed);
+          ensureAnimationLoop();
+        }
+      }
+      renderReplayDock();
+    });
+    $("replayRestartBtn").addEventListener("click", () => {
+      const rp = graphSim.replay;
+      if (rp.events.length === 0) {
+        loadReplayWindow(rp.windowMinutes, true);
+        return;
+      }
+      rp.cursor = 0;
+      fireReplayEvent(rp.events[0]);
+      rp.playing = rp.events.length > 1;
+      if (rp.playing) {
+        rp.nextFireAt = performance.now() + computeReplayDelayMs(rp.events[0], rp.events[1], rp.speed);
+        ensureAnimationLoop();
+      }
+      renderReplayDock();
+    });
+    $("replaySpeedBtn").addEventListener("click", () => {
+      const speeds = [1, 2, 4];
+      const rp = graphSim.replay;
+      rp.speed = speeds[(speeds.indexOf(rp.speed) + 1) % speeds.length];
+      renderReplayDock();
+    });
+    document.querySelectorAll(".replay-win-chip").forEach((chip) => {
+      chip.addEventListener("click", () => loadReplayWindow(Number(chip.dataset.rmin), true));
+    });
+    $("replaySlider").addEventListener("input", (ev) => {
+      scrubReplayTo(Number(ev.target.value));
+    });
+    $("fitBtn").addEventListener("click", () => {
+      fitGraphCamera(graphSim.nodes.length);
+      graphSim.alpha = Math.max(graphSim.alpha, 0.38);
+    });
+    $("forcesBtn").addEventListener("click", () => {
+      $("forcesPopover").classList.toggle("open");
+    });
+
+    $("sldCenter").addEventListener("input", (ev) => {
+      graphSim.centerForce = Number(ev.target.value) / 1000;
+      $("valCenterForce").textContent = graphSim.centerForce.toFixed(3);
+      graphSim.alpha = Math.max(graphSim.alpha, 0.45);
+    });
+    $("sldRepel").addEventListener("input", (ev) => {
+      graphSim.repelForce = Number(ev.target.value);
+      $("valRepelForce").textContent = String(graphSim.repelForce);
+      graphSim.alpha = Math.max(graphSim.alpha, 0.45);
+    });
+    $("sldDist").addEventListener("input", (ev) => {
+      graphSim.linkDist = Number(ev.target.value);
+      $("valLinkDist").textContent = String(graphSim.linkDist);
+      graphSim.alpha = Math.max(graphSim.alpha, 0.45);
+    });
+
+    $("starCardClose").addEventListener("click", () => {
+      state.selectedMapUri = "";
+      syncStarInspectorCard();
+    });
+    $("starReadBtn").addEventListener("click", () => openDrawer(state.selectedMapUri));
+    $("starFlowBtn").addEventListener("click", () => jumpUriToLiveFlow(state.selectedMapUri));
+    $("starFireBtn").addEventListener("click", () => {
+      if (state.selectedMapUri) fireNodeDischarge(state.selectedMapUri, { cascade: true });
+    });
+
+    document.querySelectorAll(".group-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        state.branchGroup = chip.dataset.bgroup;
+        document.querySelectorAll(".group-chip").forEach((c) => c.classList.toggle("active", c === chip));
+        rebuildGraphFromSnapshot(false);
+      });
+    });
+
+    document.querySelectorAll(".filter-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.mapFilter = btn.dataset.filter;
+        document.querySelectorAll(".filter-chip").forEach((b) => b.classList.toggle("active", b === btn));
+        rebuildGraphFromSnapshot(false);
+      });
+    });
+
+    $("mapSearch").addEventListener("input", (ev) => {
+      state.mapQuery = ev.target.value || "";
+      rebuildGraphFromSnapshot(false);
+    });
+
+    $("pruneBtn").addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/prune", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prune_orphans: true })
+        });
+        const data = await res.json();
+        if (data.stats) {
+          showToast(t().prunedToast(data.stats.pruned_synapses, data.stats.pruned_orphans));
+          await loadSnapshot(false);
+        }
+      } catch (_) {}
+    });
+  }
+
+  /* ==================== TAB 3: DISTILL ==================== */
+  function renderDistill() {
+    const tr = t();
+    if (!state.snapshot) return;
+    const dist = state.snapshot.distill;
+    const lad = dist.ladder;
+
+    $("distillLadderTitle").textContent = tr.ladderTitle;
+    $("ladderWrap").innerHTML = `
+      <div class="ladder-step w5">
+        <div class="ladder-title">${esc(tr.l5Title)}</div>
+        <div class="ladder-sub">${esc(tr.l5Sub(lad.roles_count))}</div>
+      </div>
+      <div class="ladder-arrow">↑</div>
+      <div class="ladder-step w4">
+        <div class="ladder-title">${esc(tr.l4Title)}</div>
+        <div class="ladder-sub">${esc(tr.l4Sub(lad.rules_count, lad.shields_count))}</div>
+      </div>
+      <div class="ladder-arrow">↑</div>
+      <div class="ladder-step w3">
+        <div class="ladder-title">${esc(tr.l3Title)}</div>
+        <div class="ladder-sub">${esc(tr.l3Sub(lad.skills_count, lad.guarded_retros_count))}</div>
+      </div>
+      <div class="ladder-arrow">↑</div>
+      <div class="ladder-step w2">
+        <div class="ladder-title">${esc(tr.l2Title)}</div>
+        <div class="ladder-sub">${esc(tr.l2Sub(lad.docs_count))}</div>
+      </div>
+      <div class="ladder-arrow">↑</div>
+      <div class="ladder-step w1">
+        <div class="ladder-title">${esc(tr.l1Title)}</div>
+      </div>
+    `;
+
+    const promos = dist.promotions || [];
+    let promoHtml = `<div style="font-size:13px;font-weight:650;margin-bottom:8px;">${esc(tr.promoHeader)}</div>`;
+    if (promos.length === 0) {
+      promoHtml += `<div class="promo-meta">${esc(tr.promoEmpty)}</div>`;
+    } else {
+      promoHtml += promos.map((p, idx) => `
+        <div class="promo-row">
+          <div>
+            <div class="promo-pair">${esc(p.source_short)} ↔ ${esc(p.target_short)}</div>
+            <div class="promo-meta">${esc(tr.coFired(p.coactivations))} · weight=${p.weight}</div>
+          </div>
+          <button class="promote-btn" data-pidx="${idx}">${esc(tr.promoteBtn)}</button>
+        </div>
+      `).join("");
+    }
+    $("promoBox").innerHTML = promoHtml;
+    $("promoBox").querySelectorAll(".promote-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const item = promos[Number(btn.dataset.pidx)];
+        if (!item) return;
+        await fetch("/api/promote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source_uri: item.source_uri, target_uri: item.target_uri })
+        });
+        showToast(t().promotedToast);
+        await loadSnapshot(false);
+      });
+    });
+
+    const gCnt = dist.retros.guarded_count;
+    const uCnt = dist.retros.unguarded_count;
+    const totR = Math.max(1, gCnt + uCnt);
+    const gPct = Math.round((gCnt / totR) * 100);
+    const uPct = 100 - gPct;
+    const unguardedList = dist.retros.unguarded || [];
+
+    $("retroCard").innerHTML = `
+      <h3 class="panel-h">${esc(tr.retroTitle(uCnt))}</h3>
+      <div class="dual-bar">
+        <div class="bar-guarded" style="width:${gPct}%"></div>
+        <div class="bar-exposed" style="width:${uPct}%"></div>
+      </div>
+      <div class="bar-caption">
+        <span style="color:var(--green);font-weight:600;">${esc(tr.retroBar(gCnt, uCnt).split("/")[0])}</span> /
+        <span style="color:var(--amber);font-weight:600;">${esc(tr.retroBar(gCnt, uCnt).split("/")[1] || "")}</span>
+      </div>
+      ${unguardedList.length === 0
+        ? `<div class="promo-meta">${esc(tr.allGuarded)}</div>`
+        : unguardedList.slice(0, 6).map((item, idx) => `
+            <div class="retro-alert-row" data-ruri="${esc(item.uri)}">
+              <span class="warn-dot">!</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;"><strong>${esc(item.uri.replace(/^doc:\/\/(mount\/[^/]+\/|docs\/|Docs\/)?/, ""))}</strong> — ${esc(tr.missingGate)}</span>
+              <span class="retro-actions">
+                <button class="retro-mini-btn retro-bind-btn" data-ridx="${idx}">${esc(tr.bindAntibodyBtn)}</button>
+                <button class="retro-mini-btn retro-copy-btn" data-ridx="${idx}">${esc(tr.copyFixBtn)}</button>
+              </span>
+            </div>
+          `).join("")
+      }
+    `;
+    $("retroCard").querySelectorAll(".retro-alert-row").forEach((row) => {
+      row.addEventListener("click", (ev) => {
+        if (ev.target.closest(".retro-mini-btn")) return;
+        openDrawer(row.dataset.ruri);
+      });
+    });
+    $("retroCard").querySelectorAll(".retro-bind-btn").forEach((btn) => {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const item = unguardedList[Number(btn.dataset.ridx)];
+        if (!item) return;
+        const primaryRule = (state.snapshot?.knowledge_map?.columns?.rules?.[0]?.uri) || (state.snapshot?.knowledge_map?.columns?.docs?.[0]?.uri) || "rule://AGENTS.md";
+        const primaryGate = (dist.governance.reflex_gates || [])[0] || "";
+        await fetch("/api/antibody", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            root: state.currentRoot || undefined,
+            source_uri: primaryRule,
+            target_uri: item.uri,
+            hazard: item.title || item.uri,
+            guard: primaryGate
+          })
+        });
+        showToast(t().antibodyToast);
+        await loadSnapshot(false);
+      });
+    });
+    $("retroCard").querySelectorAll(".retro-copy-btn").forEach((btn) => {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const item = unguardedList[Number(btn.dataset.ridx)];
+        if (!item) return;
+        const promptTxt = `请阅读复盘 ${item.uri}，为其中根因补充一个自动化 0-Token 门禁检查或单元测试，并在复盘文档中标注 Guard 字段。`;
+        try { await navigator.clipboard.writeText(promptTxt); } catch (_) {}
+        showToast(t().copiedFixToast);
+      });
+    });
+
+    const gates = dist.governance.reflex_gates || [];
+    const primaryGate = gates[0] ? gates[0].split(" ").slice(0, 2).join(" ") : "test / lint";
+    $("sopCard").innerHTML = `
+      <h3 class="panel-h">${esc(tr.sopTitle)}</h3>
+      <div class="sop-chain">
+        <div class="sop-pill"><strong>builder</strong><span>${esc(tr.sopBuilderSub)}</span></div>
+        <span class="sop-arrow">→</span>
+        <div class="sop-pill"><strong>${esc(tr.sopGateTitle)}</strong><span>${esc(primaryGate)}</span></div>
+        <span class="sop-arrow">→</span>
+        <div class="sop-pill"><strong>verifier</strong><span>${esc(tr.sopVerifierSub)}</span></div>
+        <span class="sop-arrow">→</span>
+        <div class="sop-pill"><strong>auditor</strong><span>${esc(tr.sopAuditorSub)}</span></div>
+      </div>
+      <div class="sleep-note">${esc(tr.sleepCaption)}</div>
+    `;
+  }
+
+  function redrawActiveConnectors() {
+    if (state.activeTab === "flow") drawFlowConnectors();
+  }
+
+  function renderAll(isFirstLoad = false) {
+    renderHeader();
+    renderFlow();
+    rebuildGraphFromSnapshot(isFirstLoad);
+    renderDistill();
+    renderReplayDock();
+  }
+
+  async function loadWorkspaces() {
+    try {
+      const qRoot = state.currentRoot ? `?root=${encodeURIComponent(state.currentRoot)}` : "";
+      const res = await fetch(`/api/workspaces${qRoot}`);
+      const data = await res.json();
+      const ws = Array.isArray(data.workspaces) ? data.workspaces : [];
+      const cur = state.currentRoot || data.current_root || "";
+      const sel = $("wsSelect");
+      if (sel && ws.length > 0) {
+        sel.innerHTML = ws.map((w) => `<option value="${esc(w.root)}"${w.root === cur ? " selected" : ""}>${esc(w.name)}</option>`).join("");
+      }
+    } catch (_) {}
+  }
+
+  let _loadedOnce = false;
+  async function loadSnapshot(preferLatestLive = false) {
+    try {
+      const qRoot = state.currentRoot ? `?root=${encodeURIComponent(state.currentRoot)}` : "";
+      const res = await fetch(`/api/snapshot${qRoot}`);
+      const snap = await res.json();
+      const isFirst = !_loadedOnce;
+      _loadedOnce = true;
+      state.snapshot = snap;
+      if (!state.currentRoot && snap.meta && snap.meta.root) {
+        state.currentRoot = snap.meta.root;
+      }
+
+      const latestActive = snap.live_flow && snap.live_flow.active;
+      if (preferLatestLive && latestActive) {
+        state.activeFlow = latestActive;
+      } else if (!state.activeFlow && latestActive) {
+        state.activeFlow = latestActive;
+      }
+      renderAll(isFirst);
+
+      // Quiet idle baseline on initial open; only discharge automatically on real incoming live Agent activations
+      if (isFirst) {
+        state.lastLiveTs = (latestActive && latestActive.mode === "live") ? latestActive.ts : 0;
+      } else {
+        const prevTs = state.lastLiveTs;
+        const newLiveEvents = ((snap.live_flow && snap.live_flow.recent) || [])
+          .filter((ev) => ev && ev.mode === "live" && ev.ts > prevTs)
+          .reverse();
+        if (newLiveEvents.length > 0) {
+          state.lastLiveTs = newLiveEvents[newLiveEvents.length - 1].ts;
+          newLiveEvents.forEach((ev, idx) => {
+            setTimeout(() => fireLiveFlowCircuit(ev), 30 + idx * 180);
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  function connectSSE() {
+    const es = new EventSource("/api/events");
+    es.onopen = () => $("sseDot").classList.remove("offline");
+    es.onerror = () => $("sseDot").classList.add("offline");
+    es.addEventListener("update", () => {
+      loadSnapshot(true);
+    });
+  }
+
+  window.addEventListener("resize", () => {
+    resizeCosmosCanvas();
+    requestAnimationFrame(redrawActiveConnectors);
+  });
+
+  $("wsSelect").addEventListener("change", (ev) => {
+    state.currentRoot = ev.target.value || "";
+    state.activeFlow = null;
+    state.selectedMapUri = "";
+    _loadedOnce = false;
+    loadSnapshot(true);
+    if (graphSim.replay.open) loadReplayWindow(graphSim.replay.windowMinutes, false);
+  });
+
+  applyTheme();
+  resizeCosmosCanvas();
+  bindCosmosInteractions();
+  loadWorkspaces();
+  loadSnapshot(true);
+  connectSSE();
+})();
+</script>
+</body>
+</html>

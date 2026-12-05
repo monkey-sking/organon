@@ -241,6 +241,7 @@ class MetaServer:
         tool_name = args.get("tool")
         query = args.get("query")
         servers_arg = args.get("servers")
+        role_arg = args.get("role")
         refresh = bool(args.get("refresh"))
 
         note: Optional[str] = None
@@ -270,6 +271,14 @@ class MetaServer:
 
         if name and servers_arg is not None:
             return "pass either 'server' or 'servers', not both", True
+
+        if role_arg and not name and servers_arg is None:
+            try:
+                from ..roles import filter_mcp_servers_for_role
+
+                servers_arg = filter_mcp_servers_for_role(str(role_arg), sorted(self.specs))
+            except Exception:
+                pass
 
         names: Optional[List[str]] = None
         if name:
@@ -426,7 +435,21 @@ class MetaServer:
             try:
                 from ..synapse import SynapseGraph
 
-                SynapseGraph().record_activation("mcp-proxy", f"mcp://{name}")
+                syn = SynapseGraph()
+                syn.record_activation("mcp-proxy", f"mcp://{name}")
+                syn.record_telemetry_event(
+                    kind="activate",
+                    session_id="mcp-proxy",
+                    uri=f"mcp://{name}",
+                    bytes_read=len(text.encode("utf-8", errors="ignore")),
+                    lines_read=text.count("\n") + 1,
+                    payload={
+                        "title": f"{name}.{tool}",
+                        "summary": f"MCP tool call: {name}/{tool}",
+                        "recalled": [],
+                        "antibodies": [],
+                    },
+                )
             except Exception:
                 pass
         return text, is_err

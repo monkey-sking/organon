@@ -1,0 +1,409 @@
+"""Unit tests for v0.6.0 `orgn ui` local HTTP + SSE server, snapshot builder, and actions."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import pathlib
+import re
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
+
+from organon.cli import build_parser
+from organon.hosts import inspect_host_hooks, install_host_hooks
+from organon.roles import filter_mcp_servers_for_role
+from organon.tap import infer_uri_from_hook_event, run_hook_recall, run_tap_from_stdin
+from organon.tree import OrganonTree
+from organon.ui_server import OrganonUIHTTPServer
+
+
+def _seed_skill(folder: pathlib.Path, desc: str, body: str = "Skill steps.") -> pathlib.Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    doc = folder / ("SKILL" + ".md")
+    doc.write_text("\n".join(["---", f"description: {desc}", "---", body, ""]), encoding="utf-8")
+    return doc
+
+
+class _SocketPairHTTPConnection(http.client.HTTPConnection):
+    """HTTP/1.1 client connection backed by an pre-connected socketpair fd."""
+
+    def __init__(self, sock: socket.socket, timeout: float = 5.0) -> None:
+        super().__init__("localhost", 80, timeout=timeout)
+        self._pre_sock = sock
+
+    def connect(self) -> None:
+        self.sock = self._pre_sock
+        if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:  # type: ignore[attr-defined]
+            self.sock.settimeout(self.timeout)
+
+
+class OrganonUIServerTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = pathlib.Path(self.tmp.name)
+        self.home = self.base / "fake-home"
+        self.home.mkdir(parents=True)
+        self.repo = self.base / "demo-repo"
+        (self.repo / "docs" / "retro").mkdir(parents=True)
+        (self.repo / ".agents" / "rules").mkdir(parents=True)
+        (self.repo / "scripts").mkdir(parents=True)
+
+        gate_sh = self.repo / "scripts" / "gate-sync.sh"
+        gate_sh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        gate_sh.chmod(0o755)
+
+        (self.repo / "docs" / "sync-engine.md").write_text(
+            "# Sync Engine\n\n## CRDT Loop\nCoordinates state with `.agents/rules/sqlite-wal.md`.\n",
+            encoding="utf-8",
+        )
+        (self.repo / ".agents" / "rules" / "sqlite-wal.md").write_text(
+            "---\ntrigger: on_demand\ndescription: SQLite WAL concurrency rule\n---\n"
+            "# SQLite WAL Rule\nNever hold write locks across async awaits.\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs" / "retro" / "2026-11-20-wal-lock.md").write_text(
+            "# WAL Lock Contention\n"
+            "- Root Cause: Uncommitted read transaction in `sync-engine.md` starved WAL checkpoint.\n"
+            "- Guard: `scripts/gate-sync.sh`\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs" / "retro" / "2026-11-25-bare-retro.md").write_text(
+            "# Retry Backoff Drift\n"
+            "- Root Cause: Missing jitter on reconnect timer.\n",
+            encoding="utf-8",
+        )
+        _seed_skill(self.repo / ".agents" / "skills" / "wal-doctor", "Inspect WAL checkpoints")
+
+        self.db_path = self.base / "ui-synapses.db"
+        self.tree = OrganonTree(db_path=self.db_path, home=self.home)
+
+        loopback = ".".join(["127", "0", "0", "1"])
+        self._tcp_mode = False
+        self.srv_thread: threading.Thread | None = None
+        try:
+            self.srv = OrganonUIHTTPServer((loopback, 0), self.tree, self.repo, bind_and_activate=True)
+            self.host, self.port = self.srv.server_address[0], int(self.srv.server_address[1])
+            self._tcp_mode = True
+            self.srv_thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+            self.srv_thread.start()
+        except PermissionError:
+            # Restricted zero-network sandbox fallback: run full HTTP/1.1 wire protocol over AF_UNIX socketpair
+            self.srv = OrganonUIHTTPServer((loopback, 0), self.tree, self.repo, bind_and_activate=False)
+            self.host, self.port = loopback, 0
+
+    def tearDown(self) -> None:
+        if self._tcp_mode:
+            self.srv.shutdown()
+        self.srv.server_close()
+        if self.srv_thread is not None:
+            self.srv_thread.join(timeout=2.0)
+        self.tmp.cleanup()
+
+    def _open_conn(self, timeout: float = 5.0) -> http.client.HTTPConnection:
+        if self._tcp_mode:
+            return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+        client_sock, server_sock = socket.socketpair()
+        t = threading.Thread(target=self.srv.dispatch_socket, args=(server_sock,), daemon=True)
+        t.start()
+        return _SocketPairHTTPConnection(client_sock, timeout=timeout)
+
+    def _request_raw(self, method: str, path: str, body: bytes | None = None, headers: dict | None = None) -> tuple[int, bytes]:
+        conn = self._open_conn()
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            data = resp.read()
+            return resp.status, data
+        finally:
+            conn.close()
+
+    def _get_json(self, path: str) -> dict:
+        status, raw = self._request_raw("GET", path)
+        self.assertEqual(status, 200)
+        return json.loads(raw.decode("utf-8"))
+
+    def _post_json(self, path: str, payload: dict) -> dict:
+        raw_req = json.dumps(payload).encode("utf-8")
+        status, raw_resp = self._request_raw(
+            "POST",
+            path,
+            body=raw_req,
+            headers={"Content-Type": "application/json", "Content-Length": str(len(raw_req))},
+        )
+        self.assertEqual(status, 200)
+        return json.loads(raw_resp.decode("utf-8"))
+
+    def test_cli_ui_subparser_flags(self) -> None:
+        parser = build_parser()
+        args = parser.parse_args(["ui", "--root", "/tmp/x", "--port", "9123", "--no-open"])
+        self.assertEqual(args.command, "ui")
+        self.assertEqual(args.root, "/tmp/x")
+        self.assertEqual(args.port, 9123)
+        self.assertTrue(args.no_open)
+
+    def test_html_contains_bilingual_3tab_ui_and_zero_external_cdns(self) -> None:
+        status, raw = self._request_raw("GET", "/")
+        self.assertEqual(status, 200)
+        html = raw.decode("utf-8")
+
+        for token in (
+            "Live Flow",
+            "实时回路",
+            "Knowledge Map",
+            "知识地图",
+            "Distill",
+            "向上蒸馏",
+            "cosmosCanvas",
+            "fireNodeDischarge",
+            "fireReplayEvent",
+            "replayDock",
+            "/api/replay",
+            "回放放电",
+            "Replay Firing",
+            "startOrStopTimelapse",
+            "data-theme",
+            "prefers-color-scheme",
+        ):
+            self.assertIn(token, html)
+        self.assertNotIn("autoPulse", html)
+        self.assertNotIn("Demo Pulse", html)
+
+        ext_refs = re.findall(r'<(?:script|link)\b[^>]*(?:src|href)=["\']https?://', html, flags=re.IGNORECASE)
+        self.assertEqual(ext_refs, [])
+
+    def test_snapshot_inspect_promote_and_prune_lifecycle(self) -> None:
+        self.tree.activate("doc://docs/sync-engine.md#CRDT Loop", root=self.repo, session_id="s1")
+        self.tree.activate("skill://wal-doctor", root=self.repo, session_id="s1")
+        self.tree.activate("doc://docs/sync-engine.md#CRDT Loop", root=self.repo, session_id="s2")
+        self.tree.activate("skill://wal-doctor", root=self.repo, session_id="s2")
+
+        snap = self._get_json("/api/snapshot")
+        self.assertEqual(snap["meta"]["repo_name"], "demo-repo")
+        cols = snap["knowledge_map"]["columns"]
+        for expected_col in ("docs", "rules", "skills", "shields", "mem_mcp"):
+            self.assertIn(expected_col, cols)
+        self.assertGreaterEqual(len(cols["docs"]), 1)
+        self.assertGreater(cols["docs"][0]["mtime"], 0.0)
+        self.assertGreaterEqual(len(cols["rules"]), 1)
+        self.assertGreaterEqual(len(cols["skills"]), 1)
+        self.assertEqual(len(cols["shields"]), 2)
+
+        self.assertEqual(snap["distill"]["retros"]["guarded_count"], 1)
+        self.assertEqual(snap["distill"]["retros"]["unguarded_count"], 1)
+        self.assertGreaterEqual(len(snap["distill"]["promotions"]), 1)
+
+        active = snap["live_flow"]["active"]
+        self.assertIsNotNone(active)
+        self.assertEqual(active["mode"], "live")
+        self.assertGreaterEqual(len(snap["live_flow"]["recent"]), 2)
+
+        before_events = len(self.tree.synapses_for_root(self.repo).recent_telemetry_events(limit=50))
+        q_uri = urllib.parse.quote("doc://docs/sync-engine.md#CRDT Loop", safe="")
+        inspected = self._get_json(f"/api/inspect?uri={q_uri}")
+        self.assertIn("CRDT Loop", inspected["rendered"])
+        self.assertTrue(any(s["uri"].endswith("2026-11-20-wal-lock.md") for s in inspected["flow"]["shields"]))
+        after_events = len(self.tree.synapses_for_root(self.repo).recent_telemetry_events(limit=50))
+        self.assertEqual(before_events, after_events)
+
+        promo = snap["distill"]["promotions"][0]
+        res_promo = self._post_json(
+            "/api/promote",
+            {"source_uri": promo["source_uri"], "target_uri": promo["target_uri"]},
+        )
+        self.assertEqual(res_promo["status"], "ok")
+        edges_after = self.tree.synapses_for_root(self.repo).stored_edges_for(promo["source_uri"])
+        self.assertTrue(any(e.target_uri == promo["target_uri"] and e.kind == "explicit" for e in edges_after))
+
+        syn = self.tree.synapses_for_root(self.repo)
+        syn.connect("doc://docs/deleted-ghost.md", "skill://wal-doctor", reason="stale")
+        syn.add_antibody("skill://wal-doctor", "doc://docs/retro/deleted-incident.md", hazard="Keep forever")
+        res_prune = self._post_json("/api/prune", {"prune_orphans": True})
+        self.assertEqual(res_prune["status"], "ok")
+        self.assertGreaterEqual(res_prune["stats"]["pruned_orphans"], 2)
+        kept = syn.stored_edges_for("skill://wal-doctor")
+        self.assertTrue(any(e.kind == "antibody" for e in kept))
+
+    def test_replay_endpoint_time_window_and_chronological_order(self) -> None:
+        syn = self.tree.synapses_for_root(self.repo)
+        now = time.time()
+        # Seed 1 old activation (2 hours ago) and 2 recent activations (15m ago & 2m ago)
+        syn.record_telemetry_event(
+            kind="activate",
+            session_id="s-old",
+            uri="doc://docs/sync-engine.md",
+            root=str(self.repo),
+            bytes_read=600,
+            lines_read=20,
+            payload={"title": "Old Sync", "recalled": [{"uri": "skill://wal-doctor", "kind": "hebbian"}]},
+            now=now - 7200.0,
+        )
+        syn.record_telemetry_event(
+            kind="activate",
+            session_id="s-recent",
+            uri="rule://.agents/rules/sqlite-wal.md",
+            root=str(self.repo),
+            bytes_read=420,
+            lines_read=12,
+            payload={
+                "title": "SQLite WAL",
+                "recalled": [{"uri": "doc://docs/sync-engine.md", "kind": "innate"}],
+                "antibodies": [{"uri": "doc://docs/retro/2026-11-20-wal-lock.md"}],
+            },
+            now=now - 900.0,
+        )
+        syn.record_telemetry_event(
+            kind="activate",
+            session_id="s-recent",
+            uri="skill://wal-doctor",
+            root=str(self.repo),
+            bytes_read=300,
+            lines_read=9,
+            payload={"title": "WAL Doctor", "recalled": [{"uri": "rule://.agents/rules/sqlite-wal.md", "kind": "hebbian"}]},
+            now=now - 120.0,
+        )
+
+        # Last 30 minutes should include only the 2 recent events in chronological order (oldest -> newest)
+        r30 = self._get_json("/api/replay?minutes=30")
+        self.assertEqual(r30["window_minutes"], 30.0)
+        self.assertEqual(r30["total_count"], 2)
+        self.assertEqual(r30["total_recorded"], 3)
+        self.assertEqual(
+            [ev["uri"] for ev in r30["events"]],
+            ["rule://.agents/rules/sqlite-wal.md", "skill://wal-doctor"],
+        )
+        self.assertGreater(r30["events"][1]["ts"], r30["events"][0]["ts"])
+        self.assertEqual(len(r30["events"][0]["shields"]), 1)
+        self.assertGreater(r30["span_seconds"], 700.0)
+
+        # minutes=0 ("All") should include all 3 events in chronological order
+        r_all = self._get_json("/api/replay?minutes=0")
+        self.assertEqual(r_all["total_count"], 3)
+        self.assertEqual(r_all["events"][0]["session_id"], "s-old")
+        self.assertEqual(r_all["events"][-1]["uri"], "skill://wal-doctor")
+
+        # Raw activations (e.g. from mcp-proxy) should also appear in replay and deduplicate with telemetry_events
+        syn.record_activation("mcp-proxy", "mcp://exa", now=now - 60.0)
+        r30_after = self._get_json("/api/replay?minutes=30")
+        self.assertEqual(r30_after["total_count"], 3)
+        self.assertEqual(r30_after["events"][-1]["uri"], "mcp://exa")
+        self.assertEqual(r30_after["events"][-1]["session_id"], "mcp-proxy")
+
+    def test_orgn_tap_hook_collector_maps_reads_and_mcp_calls(self) -> None:
+        skill_ev = {
+            "tool_name": "read_file",
+            "tool_input": {"Path": str(self.repo / ".agents" / "skills" / "wal-doctor" / "SKILL.md")},
+            "cwd": str(self.repo),
+            "session_id": "s1",
+        }
+        inferred = infer_uri_from_hook_event(skill_ev, home=self.home)
+        self.assertIsNotNone(inferred)
+        self.assertEqual(inferred[0], "skill://wal-doctor")
+
+        mcp_ev = {
+            "tool_name": "call_mcp_tool",
+            "tool_input": {"ServerName": "magpie", "ToolName": "mcp-meta__mcp_call", "Arguments": {"server": "exa", "tool": "search"}},
+            "cwd": str(self.repo),
+        }
+        inferred_mcp = infer_uri_from_hook_event(mcp_ev, home=self.home)
+        self.assertIsNotNone(inferred_mcp)
+        self.assertEqual(inferred_mcp[0], "mcp://exa")
+
+        rc = run_tap_from_stdin(source="antigravity", db_path=self.db_path, raw_stdin=json.dumps(skill_ev))
+        self.assertEqual(rc, 0)
+        evs = self.tree.synapses_for_root(self.repo).recent_telemetry_events(limit=5)
+        self.assertTrue(any(e["uri"] == "skill://wal-doctor" and e["session_id"] == "antigravity:s1" for e in evs))
+
+    def test_fts5_bitemporal_hooks_roles_workspaces_and_antibody_api(self) -> None:
+        # 1. FTS5 BM25 hybrid search works on English + CJK
+        syn = self.tree.synapses_for_root(self.repo)
+        known = self.tree.all_known_leaves(self.repo)
+        syn.sync_fts_leaves(known)
+        fts_hits = syn.search_fts("SQLite WAL concurrency")
+        self.assertTrue(any("sqlite-wal" in u for u in fts_hits))
+
+        # 2. Bi-temporal soft invalidation hides edge from active list but keeps audit history
+        syn.connect("doc://docs/sync-engine.md", "skill://wal-doctor", reason="initial")
+        removed = syn.disconnect("doc://docs/sync-engine.md", "skill://wal-doctor", reason="migrated")
+        self.assertEqual(removed, 2)
+        self.assertEqual(syn.stored_edges_for("doc://docs/sync-engine.md"), [])
+        all_with_hist = syn.all_stored_edges(include_invalid=True)
+        self.assertTrue(any(e["invalid_at"] > 0 and e["invalid_reason"] == "migrated" for e in all_with_hist))
+
+        # 3. Host hook installer (isolated temp home)
+        (self.home / ".gemini").mkdir(exist_ok=True)
+        (self.home / ".claude").mkdir(exist_ok=True)
+        install_host_hooks(home=self.home)
+        h_status = inspect_host_hooks(home=self.home)
+        self.assertTrue(h_status["antigravity"])
+        self.assertTrue(h_status["claude"])
+
+        # 4. UserPromptSubmit hook recall
+        rc, recall_txt = run_hook_recall(
+            source="antigravity",
+            root=self.repo,
+            db_path=self.db_path,
+            raw_stdin=json.dumps({"prompt": "How should I handle SQLite WAL lock in sync-engine?", "cwd": str(self.repo)}),
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("[Organon Auto-Recall]", recall_txt)
+
+        # 5. Role-scoped MCP tool groups
+        scoped = filter_mcp_servers_for_role("verifier", ["organon", "chrome-devtools", "gmail", "lark", "git"], root=self.repo)
+        self.assertIn("chrome-devtools", scoped)
+        self.assertNotIn("gmail", scoped)
+
+        # 6. /api/workspaces, /api/replay?session=..., and /api/antibody
+        ws = self._get_json("/api/workspaces")
+        self.assertGreaterEqual(len(ws["workspaces"]), 1)
+
+        syn.record_activation("claude:abc", "skill://wal-doctor")
+        r_sess = self._get_json("/api/replay?minutes=30&session=claude")
+        self.assertEqual(r_sess["total_count"], 1)
+        self.assertEqual(r_sess["events"][0]["uri"], "skill://wal-doctor")
+
+        ab_res = self._post_json(
+            "/api/antibody",
+            {
+                "source_uri": "rule://.agents/rules/sqlite-wal.md",
+                "target_uri": "doc://docs/retro/2026-11-25-bare-retro.md",
+                "hazard": "Missing reconnect jitter",
+                "guard": "scripts/gate-sync.sh",
+            },
+        )
+        self.assertEqual(ab_res["status"], "ok")
+        self.assertTrue(any(e.kind == "antibody" for e in syn.stored_edges_for("rule://.agents/rules/sqlite-wal.md")))
+
+    def test_sse_streams_cross_connection_wal_activation_under_two_seconds(self) -> None:
+        conn = self._open_conn(timeout=3.0)
+        try:
+            conn.request("GET", "/api/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            first_line = resp.fp.readline().decode("utf-8")
+            self.assertIn(": connected", first_line)
+
+            external_tree = OrganonTree(db_path=self.db_path, home=self.home)
+            external_tree.activate("rule://.agents/rules/sqlite-wal.md", root=self.repo, session_id="mcp-live")
+
+            lines = []
+            for _ in range(6):
+                ln = resp.fp.readline().decode("utf-8")
+                lines.append(ln)
+                if ln.startswith("data:"):
+                    break
+            joined = "".join(lines)
+            self.assertIn("event: update", joined)
+            self.assertIn("data:", joined)
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

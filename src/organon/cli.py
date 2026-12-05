@@ -15,7 +15,9 @@ from .mcp_server import serve_stdio
 from .mounts import VALID_MOUNT_BRANCHES, add_mount, load_mounts, remove_mount
 from .roles import load_roles, render_role_brief
 from .slim import apply_slim, audit_bloat, render_audit_report, restore_slim
+from .tap import run_hook_recall, run_tap_from_stdin
 from .tree import OrganonTree
+from .ui_server import run_ui_server
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -101,6 +103,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_distill = sub.add_parser("distill", help="Run 5-stage distillation ladder & 5-layer audit (信息->知识->技能->思维模式)")
     p_distill.add_argument("--root", help="Repository root path")
+
+    p_ui = sub.add_parser("ui", help="Launch local 3-tab Organon Context OS web UI (Live Flow · Knowledge Map · Distill)")
+    p_ui.add_argument("--root", help="Repository root path")
+    p_ui.add_argument("--port", type=int, default=8765, help="Local 127.0.0.1 HTTP port (default: 8765)")
+    p_ui.add_argument("--no-open", action="store_true", help="Do not auto-open browser tab")
+
+    p_tap = sub.add_parser("tap", help="Passive PostToolUse/PreCompact hook collector: reads hook JSON on stdin")
+    p_tap.add_argument("--source", default="hook", help="Host/session prefix (e.g. antigravity, claude, codex)")
+    p_tap.add_argument("--event", default="post-tool", choices=("post-tool", "pre-compact"), help="Hook lifecycle event type")
+
+    p_hook = sub.add_parser("hook", help="Lifecycle hook entrypoints (e.g. `orgn hook recall`)")
+    p_hook.add_argument("hook_action", choices=("recall",), help="Hook action to run")
+    p_hook.add_argument("--source", default="hook", help="Host/session prefix")
+    p_hook.add_argument("--root", help="Optional repository root override")
 
     sub.add_parser("mcp", help="Run built-in mcp-meta proxy (serve/list/call/import)")
 
@@ -308,7 +324,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if row["exists"]:
                     print(
                         f"{row['host']:<12} organon={row['organon_installed']!s:<5} "
-                        f"bootstrap={row['bootstrap_startup']!s:<5} size={row['size_bytes']}B  {row['path']}"
+                        f"bootstrap={row['bootstrap_startup']!s:<5} hooks={row.get('hooks_installed', False)!s:<5} "
+                        f"size={row['size_bytes']}B  {row['path']}"
                     )
                 else:
                     print(f"{row['host']:<12} missing         {row['path']}")
@@ -317,6 +334,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "distill":
         print(render_distill_report(tree, root=args.root))
         return 0
+
+    if args.command == "tap":
+        return run_tap_from_stdin(source=args.source, event_kind=args.event)
+
+    if args.command == "hook":
+        if args.hook_action == "recall":
+            rc, out = run_hook_recall(source=args.source, root=args.root)
+            if out:
+                print(out)
+            return rc
+        return 0
+
+    if args.command == "ui":
+        return run_ui_server(
+            root=args.root,
+            port=args.port,
+            open_browser=not args.no_open,
+            tree=tree,
+        )
 
     parser.print_help()
     return 0
