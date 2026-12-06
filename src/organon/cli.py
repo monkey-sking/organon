@@ -8,7 +8,8 @@ import sys
 from typing import List, Optional
 
 from . import __version__
-from .distill import render_distill_report
+from .amh_bridge import amh_record
+from .distill import analyze_distillation, render_distill_report
 from .hosts import inspect_hosts, install_hosts
 from .mcp_proxy.__main__ import main as mcp_proxy_main
 from .mcp_server import serve_stdio
@@ -80,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ab.add_argument("--target", required=True, help="Target retro/doc/rule URI")
     p_ab.add_argument("--hazard", required=True, help="Pitfall description")
     p_ab.add_argument("--guard", default="", help="Mandatory guard script or check")
+    p_ab.add_argument("--root", help="Optional repository root path")
+    p_ab.add_argument("--sync-amh", action="store_true", help="Also write this antibody back to AMH durable ledger via HTTP/CLI")
+    p_ab.add_argument("--project", default="", help="Optional AMH project label when using --sync-amh")
 
     p_prune = sub.add_parser("prune", help="Sleep consolidation: prune decayed weak Hebbian synapses, probe sessions, or dead URIs")
     p_prune.add_argument("--min-weight", type=float, default=0.15, help="Minimum decayed weight to retain")
@@ -103,6 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_distill = sub.add_parser("distill", help="Run 5-stage distillation ladder & 5-layer audit (信息->知识->技能->思维模式)")
     p_distill.add_argument("--root", help="Repository root path")
+    p_distill.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_ui = sub.add_parser("ui", help="Launch local 3-tab Organon Context OS web UI (Live Flow · Knowledge Map · Distill)")
     p_ui.add_argument("--root", help="Repository root path")
@@ -296,8 +301,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "antibody":
-        tree.synapses_for_root(None).add_antibody(args.source_uri, args.target, hazard=args.hazard, guard=args.guard)
+        tree.synapses_for_root(args.root).add_antibody(
+            args.source_uri, args.target, hazard=args.hazard, guard=args.guard
+        )
         print(f"Registered immune antibody: {args.source_uri} -> {args.target}")
+        if args.sync_amh:
+            guard_part = f" | Guard: {args.guard}" if args.guard else ""
+            rec_text = f"[Organon Antibody] {args.source_uri} -> {args.target}: {args.hazard}{guard_part}"
+            proj = args.project or (tree.resolve_root(args.root).name if args.root else "")
+            res = amh_record(
+                rec_text,
+                kind="correction",
+                project=proj,
+                tags=["organon", "antibody"],
+                source="organon",
+                home=tree.home,
+            )
+            if res.get("ok"):
+                print(f"Synced to AMH ({res.get('mode')})")
+            else:
+                print(f"Warning: AMH sync failed ({res.get('error')})", file=sys.stderr)
         return 0
 
     if args.command == "prune":
@@ -332,7 +355,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "distill":
-        print(render_distill_report(tree, root=args.root))
+        if args.json:
+            data = analyze_distillation(tree, root=args.root)
+            data["hebbian_candidates"] = [
+                {
+                    "source_uri": e.source_uri,
+                    "target_uri": e.target_uri,
+                    "coactivations": e.coactivations,
+                    "weight": e.weight,
+                }
+                for e in data["hebbian_candidates"]  # type: ignore[union-attr]
+            ]
+            print(json.dumps(data, indent=2, ensure_ascii=False))
+        else:
+            print(render_distill_report(tree, root=args.root))
         return 0
 
     if args.command == "tap":

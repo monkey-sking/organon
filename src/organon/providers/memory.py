@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-import os
 import pathlib
-import shutil
-import subprocess
 from typing import Dict, List, Optional, Tuple
 
+from ..amh_bridge import (
+    amh_ingested_native_paths,
+    amh_list_corrections,
+    amh_search,
+    format_amh_results,
+    is_amh_active,
+    resolve_amh_bin,
+)
 from ..models import LeafNode
 from ..mounts import load_mounts, mounts_for_branch, walk_markdown_files
 from .text_utils import score_text, tokenize_query
@@ -17,30 +22,9 @@ MEM_EXCLUDED_DIRS = {"Archive", "archive", "deprecated", "legacy", ".git", "node
 
 
 def _resolve_cli_bin(name: str, home: Optional[pathlib.Path] = None) -> Optional[str]:
-    """Find CLI binary across PATH and common user/Homebrew dirs (sandbox PermissionError-safe)."""
-    try:
-        found = shutil.which(name)
-        if found:
-            return found
-    except OSError:
-        pass
-    cands = [
-        (home or pathlib.Path.home()) / ".local" / "bin" / name,
-        (home or pathlib.Path.home()) / "bin" / name,
-    ]
-    if home is None:
-        cands.extend(
-            [
-                pathlib.Path("/opt/homebrew/bin") / name,
-                pathlib.Path("/usr/local/bin") / name,
-            ]
-        )
-    for cand in cands:
-        try:
-            if cand.is_file() and os.access(cand, os.X_OK):
-                return str(cand)
-        except OSError:
-            continue
+    """Backwards-compatible helper preserved for existing callers/tests."""
+    if name in ("ai-memory-hub", "amh"):
+        return resolve_amh_bin(home=home)
     return None
 
 
@@ -112,6 +96,18 @@ class MemoryProvider:
             for sub_rel, fp in walk_markdown_files(agy_knowledge, MEM_EXCLUDED_DIRS):
                 candidates.append((f"host/antigravity/{sub_rel}", fp, None))
 
+        # Avoid duplicate scanning of Codex native summaries when AMH already owns native-memory audit;
+        # keep standalone fallback when AMH is not installed.
+        amh_present = is_amh_active(home=self.home)
+        if not amh_present:
+            for rel_codex in (".codex/memories_v2/memory_summary.md", ".codex/memories/memory_summary.md"):
+                cfp = h / rel_codex
+                if cfp.is_file():
+                    candidates.append((f"host/codex/{cfp.name}", cfp, None))
+                    break
+
+        ingested_paths = amh_ingested_native_paths(home=self.home) if amh_present else set()
+
         mem_mounts = mounts_for_branch(
             load_mounts(
                 root=root,
@@ -131,6 +127,14 @@ class MemoryProvider:
         for key, fp, proj_slug in candidates:
             if key in items:
                 continue
+            # Deduplicate host memory files that AMH has already merged into BOOTSTRAP/ledger.
+            if key.startswith("host/") and ingested_paths:
+                try:
+                    resolved_fp = str(fp.resolve())
+                except OSError:
+                    resolved_fp = str(fp)
+                if resolved_fp in ingested_paths:
+                    continue
             try:
                 lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
@@ -184,6 +188,16 @@ class MemoryProvider:
             except OSError:
                 pass
 
+        if is_amh_active(home=self.home):
+            leaves.append(
+                LeafNode(
+                    uri="memory://amh/corrections",
+                    branch=self.branch,
+                    title="AMH Cross-AI Corrections",
+                    summary="Live cross-AI durable corrections from AMH (HTTP / read-only FTS5 / BOOTSTRAP)",
+                )
+            )
+
         for node, _, _ in self._discover_memory_files(root=root).values():
             leaves.append(node)
         return leaves
@@ -232,8 +246,7 @@ class MemoryProvider:
                 scored.append((s, node))
 
         q_clean = query.strip()
-        amh_bin = _resolve_cli_bin("ai-memory-hub", home=self.home)
-        if amh_bin and q_clean:
+        if q_clean and is_amh_active(home=self.home):
             scored.append(
                 (
                     15,
@@ -241,7 +254,7 @@ class MemoryProvider:
                         uri=f"memory://search/{q_clean}",
                         branch=self.branch,
                         title=f"AMH Ledger Search: {q_clean}",
-                        summary=f"Run `ai-memory-hub search {q_clean}` across shared AI memories",
+                        summary=f"Query AMH shared memories (HTTP FTS5 / read-only DB / CLI) for `{q_clean}`",
                     ),
                 )
             )
@@ -252,7 +265,7 @@ class MemoryProvider:
                         uri=f"memory://recall/{q_clean}",
                         branch=self.branch,
                         title=f"AMH Cross-AI Turn Recall: {q_clean}",
-                        summary=f"Run `ai-memory-hub capture recall {q_clean}` across captured AI conversations",
+                        summary=f"Recall captured cross-AI conversation turns from AMH for `{q_clean}`",
                     ),
                 )
             )
@@ -310,33 +323,63 @@ class MemoryProvider:
             label = "Mounted AI Memory" if target.startswith("mount/") else "Host AI Memory"
             return node, f"# {label}: {node.title}\nPath: {fp}\n\n{clipped}"
 
-        amh_bin = _resolve_cli_bin("ai-memory-hub", home=self.home)
+        if target == "amh/corrections":
+            corr = amh_list_corrections(limit=30, home=self.home)
+            items = corr["items"]
+            mode = corr["mode"]
+            if mode == "unavailable":
+                return None
+            lines = [f"# AMH Cross-AI Corrections (via {mode}, {len(items)} items)", ""]
+            for c in items:
+                lines.append(f"- `{c['uri']}` — {c['summary']}")
+            if not items:
+                lines.append("_(No active correction records found.)_")
+            node = LeafNode(
+                uri="memory://amh/corrections",
+                branch=self.branch,
+                title="AMH Cross-AI Corrections",
+                summary=f"{len(items)} active correction record(s) via {mode}",
+            )
+            return node, "\n".join(lines)
+
+        if target.startswith("amh/correction/"):
+            cid = target[len("amh/correction/") :].strip()
+            corr = amh_list_corrections(limit=50, home=self.home)
+            for c in corr["items"]:
+                if c.get("id") == cid:
+                    node = LeafNode(
+                        uri=f"memory://{target}",
+                        branch=self.branch,
+                        title=f"AMH Correction: {cid}",
+                        summary=c["summary"],
+                    )
+                    return node, f"# AMH Cross-AI Correction ({cid})\n\n{c['summary']}"
+            return None
+
         if target.startswith("search/"):
             q = target[len("search/") :]
-            if not amh_bin:
+            res = amh_search(q, entity_type="memory", limit=8, home=self.home)
+            if res["mode"] == "unavailable":
                 return None
-            proc = subprocess.run(
-                [amh_bin, "search", q, "--limit", "8"],
-                capture_output=True,
-                text=True,
-                timeout=8,
+            node = LeafNode(
+                uri=f"memory://{target}",
+                branch=self.branch,
+                title=f"AMH Search: {q}",
+                summary=f"via {res['mode']}",
             )
-            out = (proc.stdout or proc.stderr or "").strip()
-            node = LeafNode(uri=f"memory://{target}", branch=self.branch, title=f"AMH Search: {q}", summary=q)
-            return node, f"# AMH Search: {q}\n\n{out}"
+            return node, format_amh_results(res, f"AMH Search: {q}")
 
         if target.startswith("recall/"):
             q = target[len("recall/") :]
-            if not amh_bin:
+            res = amh_search(q, entity_type="memory", limit=6, recall_turns=True, home=self.home)
+            if res["mode"] == "unavailable":
                 return None
-            proc = subprocess.run(
-                [amh_bin, "capture", "recall", q, "--limit", "6"],
-                capture_output=True,
-                text=True,
-                timeout=8,
+            node = LeafNode(
+                uri=f"memory://{target}",
+                branch=self.branch,
+                title=f"AMH Cross-AI Recall: {q}",
+                summary=f"via {res['mode']}",
             )
-            out = (proc.stdout or proc.stderr or "").strip()
-            node = LeafNode(uri=f"memory://{target}", branch=self.branch, title=f"AMH Cross-AI Recall: {q}", summary=q)
-            return node, f"# AMH Cross-AI Conversation Recall: {q}\n\n{out}"
+            return node, format_amh_results(res, f"AMH Cross-AI Conversation Recall: {q}")
 
         return None

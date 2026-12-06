@@ -15,11 +15,11 @@ ORGANON_END = "<!-- /ORGANON_CONTEXT_OS -->"
 ORGANON_BLOCK = f"""{ORGANON_START}
 ## Organon Context OS (`orgn` / `organon`)
 
-Prefer sparse progressive disclosure via `orgn` CLI (or `organon` MCP via `mcp-meta`) instead of reading huge docs, rules, or retro folders wholesale:
+Organon is the **Read & Attention Plane** (sparse retrieval, synapses, immune antibodies, and lazy MCP proxy). When AI Memory Hub (`amh`) is installed, AMH remains the **Write & Coordination Plane** (durable memory `amh record`, tasks, workflows, Radio, dispatch) — never duplicate writes across both.
 
 1. **Role & Separation of Powers**: At task start, run `orgn role --root <repo>` or `orgn role <role> --root <repo>` to mount minimal rules, 0-token spinal reflex gates, and `🛡️` immune antibodies.
 2. **Sparse Tree Search & Activation**: Use `orgn search "<query>" --root <repo>` (L1) and `orgn activate "<uri>" --root <repo> --session <id>` (L2) to read bounded sections (<=200 lines, auto-skipping `Archive/` / `05-归档/`) and follow `[⚡ Organon Synapses]` & `[🛡️ Immune Antibodies]`.
-3. **Zero-Copy External Mounts**: Mount external vaults/rules/retros/memories directly via `orgn mount add <doc|retro|rule|memory|skill> <alias> <path>` (visible across all `--root` repos; never copy files just to satisfy discovery).
+3. **Zero-Copy External Mounts & AMH Bridge**: Mount external vaults/rules/retros/memories via `orgn mount add <doc|retro|rule|memory|skill> <alias> <path>`. Use `orgn antibody ... --sync-amh` to write validated pitfalls back to AMH.
 4. **Sleep Pruning**: Periodically run `orgn prune` (or `orgn prune --prune-orphans`) to clear stale Hebbian edges while preserving immune antibodies.
 {ORGANON_END}"""
 

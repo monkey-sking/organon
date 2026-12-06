@@ -8,6 +8,7 @@ from __future__ import annotations
 import pathlib
 from typing import Dict, List, Optional
 
+from .amh_bridge import amh_bridge_status, amh_list_corrections
 from .immune import GUARD_RE, _extract_retro_summary, iter_retro_candidates
 from .roles import PROBLEM_LAYERS, load_roles
 from .tree import OrganonTree
@@ -39,27 +40,9 @@ def _scan_retros_for_distill(tree: OrganonTree, root: pathlib.Path) -> Dict[str,
 
 
 def _scan_amh_corrections(tree: OrganonTree) -> List[Dict[str, str]]:
-    """Extract cross-AI correction memories from BOOTSTRAP.md as rule/guard promotion candidates."""
-    mem_prov = tree.providers.get("memory")
-    bp: Optional[pathlib.Path] = None
-    if hasattr(mem_prov, "_bootstrap_path"):
-        bp = mem_prov._bootstrap_path()  # type: ignore[attr-defined]
-    if bp is None or not bp.is_file():
-        return []
-    corrections: List[Dict[str, str]] = []
-    try:
-        lines = bp.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
-    for idx, line in enumerate(lines, start=1):
-        if line.startswith("- [") and "/correction " in line:
-            corrections.append(
-                {
-                    "uri": f"memory://bootstrap#L{idx}",
-                    "summary": line[2:].strip()[:160],
-                }
-            )
-    return corrections
+    """Extract cross-AI correction memories via AMH bridge (HTTP -> read-only FTS5 -> BOOTSTRAP)."""
+    res = amh_list_corrections(limit=30, home=tree.home)
+    return list(res["items"])
 
 
 def analyze_distillation(tree: OrganonTree, root: Optional[str | pathlib.Path] = None) -> Dict[str, object]:
@@ -70,6 +53,7 @@ def analyze_distillation(tree: OrganonTree, root: Optional[str | pathlib.Path] =
     retros = _scan_retros_for_distill(tree, r)
     hebbian_candidates = tree.synapses.top_hebbian_edges(min_coactivations=2, limit=8)
     amh_corrections = _scan_amh_corrections(tree)
+    amh_status = amh_bridge_status(home=tree.home)
 
     layer_coverage = {
         "L1_L2_philosophy_thought": branches.get("rule", 0),
@@ -85,6 +69,7 @@ def analyze_distillation(tree: OrganonTree, root: Optional[str | pathlib.Path] =
         "unguarded_retros": retros["unguarded"],
         "hebbian_candidates": hebbian_candidates,
         "amh_corrections": amh_corrections,
+        "amh_bridge": amh_status,
         "persisted_synapses": ov["synapse_edges"],
     }
 
@@ -134,16 +119,19 @@ def render_distill_report(tree: OrganonTree, root: Optional[str | pathlib.Path] 
     else:
         lines.append("- _(暂无达到阈值的共激活突触；随着会话积累将自动浮现)_")
 
+    amh_bridge: Dict[str, object] = data.get("amh_bridge") or {}  # type: ignore[assignment]
     lines.extend(
         [
             "",
-            "## 4. 跨 AI 对话纠错 → 规则/抗体晋升候选 (AMH Cross-AI Corrections)",
+            f"## 4. 跨 AI 对话纠错 → 规则/抗体晋升候选 (AMH Cross-AI Corrections · bridge={amh_bridge.get('mode', 'unknown')})",
         ]
     )
     if amh_corr:
-        for c in amh_corr[:8]:
+        for c in amh_corr[:12]:
             lines.append(f"- `{c['uri']}` — {c['summary']}")
+        if len(amh_corr) > 12:
+            lines.append(f"- _(... 另有 {len(amh_corr) - 12} 条，运行 `orgn activate memory://amh/corrections` 查看全部)_")
     else:
-        lines.append("- _(BOOTSTRAP.md 中暂无待晋升的跨 AI 纠错项)_")
+        lines.append("- _(AMH 中暂无待晋升的跨 AI 纠错项)_")
 
     return "\n".join(lines)

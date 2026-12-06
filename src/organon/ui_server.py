@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import __version__
+from .amh_bridge import amh_record
 from .distill import analyze_distillation
 from .immune import GUARD_RE, _extract_retro_summary, iter_retro_candidates
 from .models import LeafNode
@@ -740,6 +741,8 @@ def build_ui_snapshot(
             "mounts": ov["mounts"],
             "synapse_edges": ov["synapse_edges"],
             "probe_isolated": ov["probe_isolated"],
+            "branches": ov["branches"],
+            "amh_bridge": dist_raw.get("amh_bridge") or {},
         },
         "live_flow": {
             "active": active_flow,
@@ -762,6 +765,8 @@ def build_ui_snapshot(
                 "roles_count": len(roles),
             },
             "promotions": promotions,
+            "amh_bridge": dist_raw.get("amh_bridge") or {},
+            "amh_corrections": amh_corr[:15],
             "retros": {
                 "guarded_count": len(guarded_retros),
                 "unguarded_count": len(unguarded_retros),
@@ -1111,12 +1116,57 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
             dst_u = str(body.get("target_uri") or "").strip()
             hazard = str(body.get("hazard") or "Historical pitfall registered via Organon UI").strip()
             guard = str(body.get("guard") or "").strip()
+            sync_amh = bool(body.get("sync_amh", False))
             if not src_u or not dst_u:
                 self._send_json({"error": "source_uri and target_uri are required"}, status=400)
                 return
             syn.add_antibody(src_u, dst_u, hazard=hazard, guard=guard)
+            amh_sync: Optional[Dict[str, Any]] = None
+            if sync_amh:
+                guard_part = f" | Guard: {guard}" if guard else ""
+                amh_sync = amh_record(
+                    f"[Organon Antibody] {src_u} -> {dst_u}: {hazard}{guard_part}",
+                    kind="correction",
+                    project=str(body.get("project") or target_root.name),
+                    tags=["organon", "antibody"],
+                    source="organon",
+                    home=self.server.tree.home,
+                )
             self.server.broadcaster.notify_now("antibody")
-            self._send_json({"status": "ok", "source_uri": src_u, "target_uri": dst_u, "guard": guard})
+            self._send_json(
+                {
+                    "status": "ok",
+                    "source_uri": src_u,
+                    "target_uri": dst_u,
+                    "guard": guard,
+                    "amh_sync": amh_sync,
+                }
+            )
+            return
+
+        if parsed.path == "/api/amh/record":
+            text = str(body.get("text") or "").strip()
+            if not text:
+                self._send_json({"error": "text is required"}, status=400)
+                return
+            kind = str(body.get("kind") or "correction").strip()
+            project = str(body.get("project") or target_root.name).strip()
+            raw_tags = body.get("tags")
+            tags = (
+                [str(t).strip() for t in raw_tags if str(t).strip()]
+                if isinstance(raw_tags, list)
+                else ["organon", "distill"]
+            )
+            res = amh_record(
+                text,
+                kind=kind,
+                project=project,
+                tags=tags,
+                source=str(body.get("source") or "organon"),
+                home=self.server.tree.home,
+            )
+            status_code = 200 if res.get("ok") else 503
+            self._send_json(res, status=status_code)
             return
 
         self._send_json({"error": f"Unknown endpoint: {parsed.path}"}, status=404)
