@@ -336,6 +336,156 @@ class SlimAndProxyTestCase(unittest.TestCase):
         self.assertNotIn("fake-key-123", stitch_body)
         self.assertIn("X-Goog-Api-Key: ***REDACTED***", stitch_body)
 
+    def test_mcp_call_passthrough_preserves_multimodal_blocks_and_formats_cli_text(self) -> None:
+        import base64
+        import os
+        from unittest import mock
+        from organon.mcp_proxy.config import ServerSpec
+        from organon.mcp_proxy.server import MetaServer
+
+        png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload-123456"
+        png_b64 = base64.b64encode(png_bytes).decode("ascii")
+        wav_bytes = b"RIFF0000WAVEfmt "
+        wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
+        blob_bytes = b"\x00\x01\x02\x03\x04"
+        blob_b64 = base64.b64encode(blob_bytes).decode("ascii")
+
+        class _FakeSession:
+            def __init__(self, responses: dict[str, dict]) -> None:
+                self._responses = responses
+
+            def call_tool(self, tool: str, arguments: dict) -> dict:
+                return self._responses[tool]
+
+            def close(self) -> None:
+                pass
+
+        responses = {
+            "capture": {
+                "content": [
+                    {"type": "text", "text": "window=Finder (1440x900)"},
+                    {"type": "image", "data": png_b64, "mimeType": "image/png"},
+                    {"type": "audio", "data": wav_b64, "mimeType": "audio/wav"},
+                    {
+                        "type": "resource",
+                        "resource": {
+                            "uri": "file:///tmp/frame.bin",
+                            "mimeType": "application/octet-stream",
+                            "blob": blob_b64,
+                        },
+                    },
+                ],
+                "structuredContent": {"width": 1440, "height": 900},
+                "isError": False,
+            },
+            "structured_only": {
+                "content": [],
+                "structuredContent": {"ok": True, "count": 3},
+                "isError": False,
+            },
+            "boom": {
+                "content": [{"type": "text", "text": "permission denied"}],
+                "isError": True,
+            },
+        }
+
+        spec = ServerSpec(name="vision-demo", command="echo", args=[])
+        proxy = MetaServer({"vision-demo": spec})
+        proxy._sessions["vision-demo"] = _FakeSession(responses)  # type: ignore[assignment]
+        try:
+            with mock.patch.dict(os.environ, {"ORGANON_DB": str(self.db_path)}):
+                # 1) organon serve --with-proxy (handle_rpc_request) preserves multimodal blocks verbatim
+                init_modern = handle_rpc_request(
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                    self.tree,
+                    proxy=proxy,
+                )
+                self.assertEqual(init_modern["result"]["protocolVersion"], "2025-06-18")
+
+                init_default = handle_rpc_request(
+                    {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}},
+                    self.tree,
+                    proxy=proxy,
+                )
+                self.assertEqual(init_default["result"]["protocolVersion"], "2024-11-05")
+
+                rpc_resp = handle_rpc_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mcp_call",
+                            "arguments": {"server": "vision-demo", "tool": "capture", "arguments": {}},
+                        },
+                    },
+                    self.tree,
+                    proxy=proxy,
+                )
+                result = rpc_resp["result"]
+                self.assertFalse(result["isError"])
+                self.assertEqual([b["type"] for b in result["content"]], ["text", "image", "audio", "resource"])
+                self.assertEqual(result["content"][1]["data"], png_b64)
+                self.assertEqual(result["content"][1]["mimeType"], "image/png")
+                self.assertEqual(result["structuredContent"], {"width": 1440, "height": 900})
+
+                # 2) standalone mcp-meta serve (MetaServer.handle) also preserves multimodal blocks verbatim
+                meta_resp = proxy.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mcp_call",
+                            "arguments": {"server": "vision-demo", "tool": "capture", "arguments": {}},
+                        },
+                    }
+                )
+                self.assertEqual(meta_resp["result"]["content"][1], {"type": "image", "data": png_b64, "mimeType": "image/png"})
+                self.assertEqual(meta_resp["result"]["structuredContent"], {"width": 1440, "height": 900})
+
+                # 3) CLI / text path (tool_mcp_call) summarizes binary blocks instead of dumping raw base64
+                cli_text, cli_err = proxy.tool_mcp_call({"server": "vision-demo", "tool": "capture", "arguments": {}})
+                self.assertFalse(cli_err)
+                self.assertIn("window=Finder (1440x900)", cli_text)
+                self.assertIn(f"[image: image/png, {len(png_bytes)} bytes; omitted in text output]", cli_text)
+                self.assertIn(f"[audio: audio/wav, {len(wav_bytes)} bytes; omitted in text output]", cli_text)
+                self.assertIn(f"[resource blob: file:///tmp/frame.bin (application/octet-stream), {len(blob_bytes)} bytes; omitted in text output]", cli_text)
+                self.assertNotIn(png_b64, cli_text)
+
+                # 4) structuredContent-only upstream still synthesizes text fallback + preserves structuredContent
+                st_resp = proxy.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mcp_call",
+                            "arguments": {"server": "vision-demo", "tool": "structured_only", "arguments": {}},
+                        },
+                    }
+                )
+                self.assertEqual(st_resp["result"]["structuredContent"], {"ok": True, "count": 3})
+                self.assertEqual(st_resp["result"]["content"][0]["type"], "text")
+                self.assertIn('"count": 3', st_resp["result"]["content"][0]["text"])
+
+                # 5) upstream isError=True is preserved
+                err_resp = proxy.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mcp_call",
+                            "arguments": {"server": "vision-demo", "tool": "boom", "arguments": {}},
+                        },
+                    }
+                )
+                self.assertTrue(err_resp["result"]["isError"])
+                self.assertEqual(err_resp["result"]["content"][0]["text"], "permission denied")
+        finally:
+            proxy.close()
+
 
 if __name__ == "__main__":
     unittest.main()

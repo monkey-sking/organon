@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 from . import __version__
 from .distill import render_distill_report
 from .mcp_proxy.config import ConfigError, USER_CONFIG_PATHS, load_config, resolve_config_path
+from .mcp_proxy.rpc import PROTOCOL_VERSIONS
 from .mcp_proxy.server import MetaServer
 from .roles import load_roles, render_role_brief
 from .tree import OrganonTree
@@ -170,11 +171,13 @@ def handle_rpc_request(
     params = req.get("params") or {}
 
     if method == "initialize":
+        requested_ver = params.get("protocolVersion")
+        negotiated_ver = requested_ver if requested_ver in PROTOCOL_VERSIONS else "2024-11-05"
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": negotiated_ver,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "organon", "version": __version__},
             },
@@ -202,11 +205,10 @@ def handle_rpc_request(
                 "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
             }
         if proxy is not None and tool_name == "mcp_call":
-            text, is_err = proxy.tool_mcp_call(args)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
+                "result": proxy.tool_mcp_call_result(args),
             }
 
         if tool_name == "organon_tree":

@@ -55,6 +55,124 @@ def first_sentence(text: Any, limit: int = 140) -> str:
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "..."
 
 
+def _estimate_b64_bytes(data: Any) -> int:
+    if not isinstance(data, str) or not data:
+        return 0
+    stripped = data.strip()
+    if not stripped:
+        return 0
+    padding = len(stripped) - len(stripped.rstrip("="))
+    return max(0, (len(stripped) * 3) // 4 - padding)
+
+
+def _normalize_call_tool_result(result: Any) -> Dict[str, Any]:
+    """Normalize an upstream MCP tools/call result while preserving multimodal content blocks."""
+    if not isinstance(result, dict):
+        return {
+            "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+            "isError": False,
+        }
+
+    blocks: List[Dict[str, Any]] = []
+    raw_content = result.get("content")
+    if isinstance(raw_content, list):
+        for block in raw_content:
+            if isinstance(block, dict) and isinstance(block.get("type"), str) and block["type"]:
+                blocks.append(block)
+            elif block is not None:
+                blocks.append({"type": "text", "text": json.dumps(block, ensure_ascii=False)})
+
+    structured = result.get("structuredContent")
+    if not blocks:
+        if structured is not None:
+            blocks.append({"type": "text", "text": json.dumps(structured, ensure_ascii=False)})
+        else:
+            blocks.append({"type": "text", "text": json.dumps(result, ensure_ascii=False)})
+
+    normalized: Dict[str, Any] = {
+        "content": blocks,
+        "isError": bool(result.get("isError")),
+    }
+    if structured is not None:
+        normalized["structuredContent"] = structured
+    return normalized
+
+
+def _measure_call_tool_result(call_result: Dict[str, Any]) -> Tuple[int, int, str]:
+    """Compute (bytes_read, lines_read, media_note) without serializing binary base64 payloads."""
+    total_bytes = 0
+    total_lines = 0
+    media_counts: Dict[str, int] = {}
+    for block in call_result.get("content") or []:
+        if not isinstance(block, dict):
+            continue
+        btype = str(block.get("type") or "")
+        if btype == "text":
+            txt = str(block.get("text", ""))
+            total_bytes += len(txt.encode("utf-8", errors="ignore"))
+            total_lines += txt.count("\n") + 1
+        elif btype in ("image", "audio"):
+            total_bytes += _estimate_b64_bytes(block.get("data"))
+            total_lines += 1
+            media_counts[btype] = media_counts.get(btype, 0) + 1
+        elif btype == "resource":
+            res = block.get("resource") if isinstance(block.get("resource"), dict) else {}
+            if isinstance(res.get("text"), str):
+                txt = res["text"]
+                total_bytes += len(txt.encode("utf-8", errors="ignore"))
+                total_lines += txt.count("\n") + 1
+            elif isinstance(res.get("blob"), str):
+                total_bytes += _estimate_b64_bytes(res.get("blob"))
+                total_lines += 1
+                media_counts["resource"] = media_counts.get("resource", 0) + 1
+            else:
+                raw = json.dumps(block, ensure_ascii=False)
+                total_bytes += len(raw.encode("utf-8", errors="ignore"))
+                total_lines += 1
+        else:
+            raw = json.dumps(block, ensure_ascii=False)
+            total_bytes += len(raw.encode("utf-8", errors="ignore"))
+            total_lines += 1
+    note = ""
+    if media_counts:
+        bits = [f"{cnt} {kind}" for kind, cnt in sorted(media_counts.items())]
+        note = " (" + ", ".join(bits) + ")"
+    return total_bytes, max(total_lines, 1), note
+
+
+def format_call_tool_result_text(call_result: Dict[str, Any]) -> str:
+    """Render an MCP CallToolResult for plain-text/CLI consumers without dumping raw media base64."""
+    parts: List[str] = []
+    for block in call_result.get("content") or []:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype == "text":
+            parts.append(str(block.get("text", "")))
+        elif btype in ("image", "audio"):
+            mime = block.get("mimeType") or "application/octet-stream"
+            size = _estimate_b64_bytes(block.get("data"))
+            parts.append(f"[{btype}: {mime}, {size} bytes; omitted in text output]")
+        elif btype == "resource":
+            res = block.get("resource") if isinstance(block.get("resource"), dict) else {}
+            uri = res.get("uri") or ""
+            mime = res.get("mimeType") or ""
+            if isinstance(res.get("text"), str):
+                header = f"[resource: {uri}]" if uri else "[resource]"
+                parts.append(f"{header}\n{res['text']}")
+            elif isinstance(res.get("blob"), str):
+                size = _estimate_b64_bytes(res.get("blob"))
+                meta = f"{uri} ({mime})" if uri and mime else (uri or mime or "blob")
+                parts.append(f"[resource blob: {meta}, {size} bytes; omitted in text output]")
+            else:
+                parts.append(json.dumps(block, ensure_ascii=False))
+        else:
+            parts.append(json.dumps(block, ensure_ascii=False))
+    if not parts and call_result.get("structuredContent") is not None:
+        parts.append(json.dumps(call_result["structuredContent"], ensure_ascii=False))
+    return "\n".join(parts)
+
+
 class MetaServer:
     def __init__(
         self,
@@ -400,38 +518,45 @@ class MetaServer:
         lines.append('Inspect one: mcp_tools server="<name>" tool="<tool>"')
         return "\n".join(lines).rstrip(), False
 
-    def tool_mcp_call(self, args: Dict[str, Any]) -> Tuple[str, bool]:
+    def tool_mcp_call_result(self, args: Dict[str, Any]) -> Dict[str, Any]:
         name = args.get("server")
         tool = args.get("tool")
         if not name or not tool:
-            return "mcp_call needs 'server' and 'tool'", True
+            return {
+                "content": [{"type": "text", "text": "mcp_call needs 'server' and 'tool'"}],
+                "isError": True,
+            }
         name, tool = str(name), str(tool)
         if name not in self.specs:
-            return self._unknown_server(name), True
+            note = self._refresh_specs()
+            if name not in self.specs:
+                return {
+                    "content": [{"type": "text", "text": self._with_note(self._unknown_server(name), note)}],
+                    "isError": True,
+                }
         if not self.specs[name].allow_tool(tool):
-            return f"tool '{tool}' is filtered out for server '{name}'", True
+            return {
+                "content": [{"type": "text", "text": f"tool '{tool}' is filtered out for server '{name}'"}],
+                "isError": True,
+            }
         arguments = args.get("arguments") or {}
         if not isinstance(arguments, dict):
-            return "'arguments' must be a JSON object", True
+            return {
+                "content": [{"type": "text", "text": "'arguments' must be a JSON object"}],
+                "isError": True,
+            }
         try:
             with self._session_use(name) as session:
                 result = session.call_tool(tool, arguments)
         except UpstreamError as exc:
-            return str(exc), True
-        parts: List[str] = []
-        for block in result.get("content") or []:
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "text":
-                parts.append(str(block.get("text", "")))
-            else:
-                parts.append(json.dumps(block, ensure_ascii=False))
-        for key in ("structuredContent",):
-            if result.get(key) and not parts:
-                parts.append(json.dumps(result[key], ensure_ascii=False))
-        text = "\n".join(parts) or json.dumps(result, ensure_ascii=False)
-        is_err = bool(result.get("isError"))
+            return {
+                "content": [{"type": "text", "text": str(exc)}],
+                "isError": True,
+            }
+        call_result = _normalize_call_tool_result(result)
+        is_err = bool(call_result.get("isError"))
         if not is_err:
+            bytes_read, lines_read, media_note = _measure_call_tool_result(call_result)
             try:
                 from ..synapse import SynapseGraph
 
@@ -441,18 +566,22 @@ class MetaServer:
                     kind="activate",
                     session_id="mcp-proxy",
                     uri=f"mcp://{name}",
-                    bytes_read=len(text.encode("utf-8", errors="ignore")),
-                    lines_read=text.count("\n") + 1,
+                    bytes_read=bytes_read,
+                    lines_read=lines_read,
                     payload={
                         "title": f"{name}.{tool}",
-                        "summary": f"MCP tool call: {name}/{tool}",
+                        "summary": f"MCP tool call: {name}/{tool}{media_note}",
                         "recalled": [],
                         "antibodies": [],
                     },
                 )
             except Exception:
                 pass
-        return text, is_err
+        return call_result
+
+    def tool_mcp_call(self, args: Dict[str, Any]) -> Tuple[str, bool]:
+        call_result = self.tool_mcp_call_result(args)
+        return format_call_tool_result_text(call_result), bool(call_result.get("isError"))
 
     def _server_overview(self, refresh: bool = False) -> str:
         lines = [f"{len(self.specs)} upstream servers", ""]
@@ -626,15 +755,14 @@ class MetaServer:
             args = params.get("arguments") or {}
             if name == "mcp_tools":
                 text, is_error = self.tool_mcp_tools(args)
-            elif name == "mcp_call":
-                text, is_error = self.tool_mcp_call(args)
-            else:
-                return self._error(
-                    request_id, -32602, f"unknown tool '{name}'"
+                return self._result(
+                    request_id,
+                    {"content": [{"type": "text", "text": text}], "isError": is_error},
                 )
-            return self._result(
-                request_id,
-                {"content": [{"type": "text", "text": text}], "isError": is_error},
+            if name == "mcp_call":
+                return self._result(request_id, self.tool_mcp_call_result(args))
+            return self._error(
+                request_id, -32602, f"unknown tool '{name}'"
             )
         if request_id is None:
             return None
