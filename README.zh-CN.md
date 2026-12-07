@@ -7,6 +7,8 @@
 
 > **词源三关**：**Organ**（器官：大脑皮层与免疫系统）· **Organism**（生命体：脊髓反射与睡眠修剪）· **Organization**（社会组织：岗位分工与三权分立），同时致敬亚里士多德方法论总集 *Organon*（工具论）。
 
+![Organon 知识地图本地控制台](./docs/assets/ui-knowledge-map.png)
+
 ---
 
 ## 为什么需要 Organon？
@@ -187,9 +189,12 @@ flowchart LR
 安装后同时提供 `organon`、`orgn` 以及完整兼容的 `mcp-meta`、`skill-meta`、`docs-meta` 入口：
 
 ```bash
+# 推荐：一行命令通过 uv 安装（仅需 Python 3.10+，零第三方依赖）
+uv tool install git+https://github.com/monkey-sking/organon.git
+
+# 或从源码可编辑安装
 git clone https://github.com/monkey-sking/organon.git
 cd organon
-
 python3 -m unittest discover -s tests -v
 pip install -e .
 
@@ -283,9 +288,13 @@ orgn ui --root /path/to/repo --port 8765 --no-open
 
 启动零依赖本地 Web 控制台（监听 `127.0.0.1`，支持中/英双语与浅色/深色/自动主题），包含三大核心面板：
 
-- **Live Flow（实时回路）**：基于 SQLite WAL 的 SSE 实时流（`/api/events`），实时展示 Agent 的节点激活、MCP 调用、检查点与突触放电轨迹。
-- **Knowledge Map（知识星图）**：Obsidian 风格 2D 力导向星图，内置**真实放电回放条（Real Firing Replay）**（支持 `15m` / `30m` / `2h` / `24h` / `All` 时间窗、会话/Agent 过滤、倍速控制与时间轴拖动）、星图生长延时动画（Timelapse）、单仓聚焦 vs 全库视图切换、工作区切换器、健康度过滤（`active` / `fading` / `orphan`）与侧滑**正文检视抽屉（Content Inspector Drawer）**。
-- **Distill（向上蒸馏）**：可视化蒸馏工作台，支持一键将高频赫布共激活边**升格为显式突触（Promote）**、**绑定免疫抗体（Bind Antibody）**以及触发**睡眠修剪（Sleep Prune）**。
+- **Knowledge Map（知识地图）**：2D 力导向星图 + **可折叠左侧作用域目录栏**（按 `本仓 / 全局常驻 / 外部挂载` 分组，分类胶囊带实时计数），内置**动态 LOD 标签降噪**与 1-Hop 聚焦、**真实放电回放条（Real Firing Replay）**（支持 `15m` / `30m` / `2h` / `24h` / `All` 时间窗与会话过滤）、延时生长动画及侧滑**切片阅读抽屉**。
+- **Live Flow（实时回路）**：基于 SQLite WAL SSE（`/api/events`）的主从双栏追踪台——左栏按会话/事件类型筛选合并后的 `activate` / `recall` / `checkpoint` 时间线，右栏 3 段式呈现触发源、自动联想与 `🛡️` 免疫护盾、以及实时内容切片预览与 0-Token 门禁。
+- **Distill（向上蒸馏）**：五阶蒸馏阶梯 + 一键将高频赫布共激活边**升格固化（Promote）** + 复盘门禁守护进度条 + **现役免疫护盾清单**（查看/一键解绑）+ **AMH 跨 AI 纠错流**与**睡眠修剪（Sleep Prune）**。
+
+| 实时回路（主从时间线 + 联想护盾 + 切片预览） | 向上蒸馏（五阶阶梯 + 门禁预警 + 现役护盾清单） |
+| --- | --- |
+| ![Organon 实时回路控制台](./docs/assets/ui-live-flow.png) | ![Organon 向上蒸馏控制台](./docs/assets/ui-distill.png) |
 
 ### 6. 单入口接入任意 MCP 宿主（`organon serve`）
 

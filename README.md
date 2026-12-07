@@ -7,6 +7,8 @@ A zero-dependency, local-first Context OS (`v0.6.0`) for AI coding agents (Antig
 
 > **Triple Etymology**: **Organ** (cortical sparse tree & immune antibodies) · **Organism** (0-token spinal reflexes & sleep consolidation) · **Organization** (scoped roles & separation of powers)—while paying homage to Aristotle's *Organon* (*instrument of thought*).
 
+![Organon Knowledge Map Web UI](./docs/assets/ui-knowledge-map.png)
+
 ---
 
 ## Why Organon?
@@ -187,9 +189,12 @@ Evaluated in a zero-prior-context `codex exec` run against a production codebase
 One package installs `organon`, `orgn`, and backward-compatible `mcp-meta`, `skill-meta`, and `docs-meta` CLIs:
 
 ```bash
+# Quick 1-line install via uv (Python 3.10+, zero third-party dependencies)
+uv tool install git+https://github.com/monkey-sking/organon.git
+
+# Or install editable from source
 git clone https://github.com/monkey-sking/organon.git
 cd organon
-
 python3 -m unittest discover -s tests -v
 pip install -e .
 
@@ -283,9 +288,13 @@ orgn ui --root /path/to/repo --port 8765 --no-open
 
 Launches a zero-dependency local web console (`127.0.0.1`, EN/ZH & Light/Dark/Auto themes) with three tabs:
 
-- **Live Flow**: Real-time SSE WAL streaming (`/api/events`) showing activations, MCP calls, checkpoints, and firing edges as agents work.
-- **Knowledge Map**: Interactive 2D Obsidian-style force-directed **Star Graph** with **Real Firing Replay** dock (`15m` / `30m` / `2h` / `24h` / `All` windows, session/agent filter, playback speed, scrub slider), Timelapse growth animation, Repo Focus vs. Full Vault toggle, Workspace switcher, health filters (`active` / `fading` / `orphan`), and a slide-over **Content Inspector Drawer**.
-- **Distill**: Interactive distillation workbench to **Promote** high-frequency Hebbian pairs into explicit synapses, **Bind Immune Antibodies**, and trigger **Sleep Prune** directly from the UI.
+- **Knowledge Map**: Interactive 2D force-directed **Star Graph** paired with a **collapsible scope-grouped directory sidebar** (`Repo` / `Global Always-On` / `External Mounts`), live item counts on every branch chip, dynamic **LOD labels** to prevent macro hairballs, **Real Firing Replay** (`15m` / `30m` / `2h` / `24h` / `All` windows + session filter), Timelapse growth animation, and a slide-over **Content Inspector Drawer**.
+- **Live Flow**: Langfuse-style **master-detail trace stream** powered by SQLite WAL SSE (`/api/events`), showing deduplicated `activate` / `recall` / `checkpoint` events on the left and a 3-part Context Inspector (trigger metadata, auto-recalled synapses & `🛡️` shields, live slice preview & 0-token gates) on the right.
+- **Distill**: Upward distillation workbench with the 5-layer ladder, one-click **Hebbian Promotion**, **Unguarded Retro Guard Bar**, **Active Immune Antibodies Inventory** (inspect / unbind), **AMH Cross-AI Corrections Stream**, and **Sleep Prune**.
+
+| Live Flow (Master-Detail Trace & Slice Preview) | Distill (Ladder, Guard Status & Active Shields) |
+| --- | --- |
+| ![Organon Live Flow UI](./docs/assets/ui-live-flow.png) | ![Organon Distill UI](./docs/assets/ui-distill.png) |
 
 ### 6. Single-Entry MCP Host Connection (`organon serve`)
 

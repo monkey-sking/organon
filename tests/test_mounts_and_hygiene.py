@@ -67,11 +67,11 @@ class MountsAndHygieneTestCase(unittest.TestCase):
         self.ext_skills = self.base / "external-skills"
         _seed_skill(self.ext_skills / "vault-curator", "Curate Obsidian vault links")
 
-        # Separate real business code repository (e.g. LifeOS)
-        self.code_repo = self.base / "lifeos-repo"
+        # Separate business code repository
+        self.code_repo = self.base / "sample-app-repo"
         (self.code_repo / "docs").mkdir(parents=True)
         (self.code_repo / "docs" / "sync.md").write_text(
-            "# LifeOS Sync\n\n## Worker\nRuns CRDT sync_worker.py loop.\n",
+            "# Sample App Sync\n\n## Worker\nRuns CRDT sync_worker.py loop.\n",
             encoding="utf-8",
         )
 
