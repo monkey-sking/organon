@@ -443,6 +443,44 @@ class OrganonUIServerTestCase(unittest.TestCase):
         self.assertEqual(rc_ag2, 0)
         self.assertEqual(recall_ag2, "{}")
 
+        # Same prompt re-invoked even with invocationNum=1 must be deduplicated by prompt_hash
+        rc_ag_dup, recall_ag_dup = run_hook_recall(
+            source="antigravity",
+            root=self.repo,
+            db_path=self.db_path,
+            raw_stdin=json.dumps(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 1,
+                    "conversationId": "conv-ag-99",
+                    "lastUserInput": "How should I handle SQLite WAL lock in sync-engine?",
+                    "cwd": str(self.repo),
+                }
+            ),
+            home=self.home,
+        )
+        self.assertEqual(rc_ag_dup, 0)
+        self.assertEqual(recall_ag_dup, "{}")
+
+        # Generic stopword-only prompt must return {} (zero false-positive recall)
+        rc_ag_noise, recall_ag_noise = run_hook_recall(
+            source="antigravity",
+            root=self.repo,
+            db_path=self.db_path,
+            raw_stdin=json.dumps(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 1,
+                    "conversationId": "conv-ag-100",
+                    "lastUserInput": "后续新的 MCP skill rule doc 等等这些会通过 orgn 吗？",
+                    "cwd": str(self.repo),
+                }
+            ),
+            home=self.home,
+        )
+        self.assertEqual(rc_ag_noise, 0)
+        self.assertEqual(recall_ag_noise, "{}")
+
         # 5. Role-scoped MCP tool groups
         scoped = filter_mcp_servers_for_role("verifier", ["organon", "chrome-devtools", "gmail", "lark", "git"], root=self.repo)
         self.assertIn("chrome-devtools", scoped)

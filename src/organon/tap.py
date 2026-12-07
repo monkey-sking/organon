@@ -8,10 +8,12 @@ extra tool calls from the agent.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
+import re
 import sys
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .mounts import load_mounts
 from .synapse import SynapseGraph
@@ -283,6 +285,162 @@ def run_tap_from_stdin(
     return 0
 
 
+_EN_WORD_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{1,}", re.IGNORECASE)
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+_RECALL_STOPWORDS_EN = {
+    "the", "and", "for", "with", "this", "that", "from", "into", "about",
+    "have", "has", "had", "not", "are", "was", "were", "can", "could",
+    "should", "would", "will", "how", "what", "when", "where", "why", "who",
+    "use", "using", "used", "new", "all", "one", "two", "get", "set", "run",
+    "fix", "add", "did", "does", "done", "just", "also", "then", "than",
+    "only", "some", "any", "more", "most", "make", "need", "want", "like",
+    "check", "look", "see", "let", "try", "help", "please", "thanks",
+    "mcp", "skill", "skills", "rule", "rules", "doc", "docs", "file", "files",
+    "code", "tool", "tools", "app", "apps", "test", "tests", "orgn", "ogrn",
+    "do", "is", "in", "on", "to", "of", "at", "by", "or", "as", "if", "it",
+    "be", "we", "me", "my", "you", "your", "our", "so", "no", "up", "out",
+}
+
+_RECALL_STOPWORDS_CJK = {
+    "怎么", "什么", "这个", "那个", "这些", "那些", "可以", "是不是", "是否",
+    "后续", "一下", "看看", "帮我", "等等", "通过", "或者", "如果", "需要",
+    "现在", "以后", "为什么", "应该", "没有", "已经", "我们", "一个", "今天",
+    "处理", "问题", "报错", "里面", "那边", "有人", "发了", "就是", "还是",
+    "不要", "不用", "不能", "自己", "其他", "所有", "全部", "目前", "之前",
+    "之后", "好的", "可以吗", "有没有", "怎么弄", "怎么样", "还有", "但是",
+    "然后", "因为", "所以", "如果", "其实", "大概", "可能", "应该", "觉得",
+    "知道", "东西", "地方", "时候", "事情", "工作", "使用", "进行", "完成",
+}
+
+_ANTIBODY_GENERIC_EN = _RECALL_STOPWORDS_EN | {
+    "never", "always", "first", "before", "after", "must", "based", "local",
+    "build", "builds", "direct", "reply", "thread", "threads", "email", "emails",
+    "alias", "aliases", "copy", "copies", "guard", "source", "target", "version",
+    "versions", "update", "verify", "running", "leaves", "matching", "personal",
+    "product", "domain", "default", "instead", "breaks", "leaks", "blocking",
+    "raw", "text", "prose", "user", "users", "stuck", "stale", "inside",
+    "without", "causes", "every", "change", "changes", "archive", "report",
+    "ready", "confirm", "host", "hosts", "shared", "memory", "write", "edit",
+    "trigger", "register", "guardrails", "violates", "primary", "flow",
+    "editable", "preview", "portal", "submit", "pipeline", "remote", "visual",
+    "review", "beta", "promo", "community", "release", "check", "checks",
+    "triage", "ops", "hub", "sync", "system", "auto", "manual", "only",
+}
+
+
+def _extract_recall_signals(prompt: str) -> Tuple[List[str], List[str]]:
+    """Return `(en_words, cjk_terms)` stripped of high-frequency conversational stopwords."""
+    pl = prompt.lower()
+    en_words: List[str] = []
+    for raw in _EN_WORD_RE.findall(pl):
+        tok = raw.strip("._-")
+        if len(tok) >= 3 and tok not in _RECALL_STOPWORDS_EN and tok not in en_words:
+            en_words.append(tok)
+    cjk_terms: List[str] = []
+    for run in _CJK_RUN_RE.findall(pl):
+        if len(run) < 2:
+            continue
+        if len(run) == 2:
+            if run not in _RECALL_STOPWORDS_CJK and run not in cjk_terms:
+                cjk_terms.append(run)
+        else:
+            for i in range(len(run) - 1):
+                bg = run[i : i + 2]
+                if bg not in _RECALL_STOPWORDS_CJK and bg not in cjk_terms:
+                    cjk_terms.append(bg)
+    return en_words, cjk_terms
+
+
+def _has_whole_word(text_lower: str, word: str) -> bool:
+    if not word:
+        return False
+    return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", text_lower) is not None
+
+
+def _match_persisted_antibodies(
+    syn: SynapseGraph,
+    prompt: str,
+    en_signals: List[str],
+    matched_leaf_uris: List[str],
+    limit: int = 2,
+) -> List[Tuple[str, str, str]]:
+    """Match persisted 🛡️ antibodies via either matched leaf URIs or direct domain tokens."""
+    pl = prompt.lower()
+    matched_set = set(matched_leaf_uris)
+    for u in matched_leaf_uris:
+        if "#" in u:
+            matched_set.add(u.split("#", 1)[0])
+
+    scored: List[Tuple[int, str, str, str]] = []
+    seen: set[Tuple[str, str]] = set()
+    try:
+        edges = syn.all_stored_edges(include_invalid=False)
+    except Exception:
+        return []
+
+    for edge in edges:
+        if edge.get("kind") != "antibody":
+            continue
+        src = str(edge.get("source_uri") or "")
+        tgt = str(edge.get("target_uri") or "")
+        reason = str(edge.get("reason") or "antibody")
+        key = (src, tgt)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        score = 0
+        if src in matched_set:
+            score += 6
+
+        slug = src.split("://", 1)[-1].split("#", 1)[0].strip().lower()
+        slug_parts = [p for p in re.split(r"[^a-z0-9]+", slug) if len(p) >= 4 and p not in _ANTIBODY_GENERIC_EN]
+
+        if len(slug) >= 4 and slug not in _ANTIBODY_GENERIC_EN and _has_whole_word(pl, slug):
+            score += 5
+        for idx, part in enumerate(slug_parts):
+            if _has_whole_word(pl, part):
+                score += 4 if idx == 0 else 2
+
+        reason_l = reason.lower()
+        # Catch crisp 2-word proper phrases like "linux do", "mac mini", "app store"
+        for m in re.finditer(r"\b([a-z][a-z0-9_-]{2,})\s+([a-z][a-z0-9_-]{1,})\b", reason_l):
+            w1, w2 = m.group(1), m.group(2)
+            if w1 not in _ANTIBODY_GENERIC_EN and (len(w2) >= 2):
+                phrase = f"{w1} {w2}"
+                if _has_whole_word(pl, phrase):
+                    score += 4
+                    break
+
+        reason_words = {
+            w.strip("._-")
+            for w in _EN_WORD_RE.findall(reason_l)
+            if len(w.strip("._-")) >= 4 and w.strip("._-") not in _ANTIBODY_GENERIC_EN
+        }
+        overlap = [w for w in en_signals if w in reason_words]
+        score += 2 * len(overlap)
+
+        if score >= 4:
+            scored.append((score, src, tgt, reason))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [(src, tgt, reason) for _, src, tgt, reason in scored[:limit]]
+
+
+def _already_recalled_prompt(syn: SynapseGraph, sid: str, prompt_hash: str) -> bool:
+    """Return True if the latest recall telemetry row for `sid` already fired for `prompt_hash`."""
+    try:
+        rows = syn.recent_telemetry_events(limit=40)
+    except Exception:
+        return False
+    for row in rows:
+        if row.get("kind") == "recall" and row.get("session_id") == sid:
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            return str(payload.get("prompt_hash") or "") == prompt_hash
+    return False
+
+
 def run_hook_recall(
     source: str = "hook",
     root: Optional[str | pathlib.Path] = None,
@@ -291,7 +449,7 @@ def run_hook_recall(
     limit: int = 3,
     home: Optional[pathlib.Path] = None,
 ) -> Tuple[int, str]:
-    """PreInvocation / UserPromptSubmit hook: silently recall top antibodies & rules/docs."""
+    """PreInvocation / UserPromptSubmit hook: high-precision antibody & context auto-recall."""
     is_ag_pre_invocation = False
     try:
         text = sys.stdin.read() if raw_stdin is None else raw_stdin
@@ -305,7 +463,6 @@ def run_hook_recall(
         is_ag_pre_invocation = hook_event_name == "PreInvocation" or "invocationNum" in event
         if is_ag_pre_invocation:
             inv_num = event.get("invocationNum")
-            # Only inject auto-recall on the initial invocation of a user turn to avoid mid-loop spam
             if isinstance(inv_num, int) and inv_num > 1:
                 return 0, "{}"
 
@@ -325,6 +482,18 @@ def run_hook_recall(
 
         tree = OrganonTree(db_path=db_path, home=home)
         r = tree.resolve_root(cwd_raw or None)
+        syn = tree.synapses_for_root(r)
+        sid = _extract_session_id(event, source)
+        prompt_hash = hashlib.sha1(prompt.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+        # Strict per-turn deduplication for Antigravity PreInvocation (fires at most once per user message)
+        if is_ag_pre_invocation and _already_recalled_prompt(syn, sid, prompt_hash):
+            return 0, "{}"
+
+        en_signals, cjk_signals = _extract_recall_signals(prompt)
+        all_signals = en_signals + cjk_signals
+        clean_query = " ".join(all_signals).strip()
+
         antibodies = scan_retro_antibodies(
             r,
             prompt,
@@ -333,59 +502,66 @@ def run_hook_recall(
             mounts_path=tree.mounts_path,
             include_global_mounts=tree.include_global_mounts,
         )
-        hits = tree.search(prompt, root=r, limit=max(limit, 5))
-        strong_hits = [(sc, lf) for sc, lf in hits if sc >= 14 and lf.branch in ("rule", "doc", "skill", "mcp")][:limit]
 
-        # Also surface persisted 🛡️ immune antibodies bound to matched leaves in SynapseGraph
-        syn = tree.synapses_for_root(r)
-        persisted_ab_lines: list[str] = []
-        seen_ab: set[tuple[str, str]] = set()
-        for _, lf in strong_hits:
-            cand_uris = [lf.uri]
-            if "#" in lf.uri:
-                cand_uris.append(lf.uri.split("#", 1)[0])
-            for cand_uri in cand_uris:
-                for edge in syn.stored_edges_for(cand_uri):
-                    if edge.kind == "antibody":
-                        key = (str(edge.source_uri or cand_uri), str(edge.target_uri or ""))
-                        if key in seen_ab:
-                            continue
-                        seen_ab.add(key)
-                        persisted_ab_lines.append(f"- 🛡️ {key[0]} → {key[1]} ({edge.reason or 'antibody'})")
-                        if len(persisted_ab_lines) >= 2:
-                            break
-                if len(persisted_ab_lines) >= 2:
+        strong_hits = []
+        if clean_query:
+            hits = tree.search(clean_query, root=r, limit=max(limit, 8))
+            for sc, lf in hits:
+                if lf.branch not in ("rule", "doc", "skill", "mcp"):
+                    continue
+                is_mount = lf.uri.startswith("doc://mount/") or lf.uri.startswith("rule://mount/")
+                if is_mount:
+                    # External mounts require stronger multi-signal agreement to avoid noisy diary/doc hits
+                    uri_title_l = (lf.uri + " " + lf.title).lower()
+                    distinct_hits = sum(
+                        1 for tok in en_signals if _has_whole_word(uri_title_l, tok)
+                    ) + sum(1 for tok in cjk_signals if tok in uri_title_l)
+                    if sc >= 60 and distinct_hits >= 2:
+                        strong_hits.append((sc, lf))
+                else:
+                    min_score = 18 if lf.branch in ("rule", "doc") else 35
+                    if sc >= min_score:
+                        strong_hits.append((sc, lf))
+                if len(strong_hits) >= limit:
                     break
-            if len(persisted_ab_lines) >= 2:
-                break
 
-        if not antibodies and not persisted_ab_lines and not strong_hits:
+        persisted_abs = _match_persisted_antibodies(
+            syn,
+            prompt,
+            en_signals,
+            [lf.uri for _, lf in strong_hits],
+            limit=2,
+        )
+
+        if not antibodies and not persisted_abs and not strong_hits:
             return 0, ("{}" if is_ag_pre_invocation else "")
 
         lines = ["[Organon Auto-Recall]"]
         for ab in antibodies:
             lines.append(f"- 🛡️ {ab.target_uri} ({ab.reason})")
-        lines.extend(persisted_ab_lines)
+        for src, tgt, reason in persisted_abs:
+            lines.append(f"- 🛡️ {src} → {tgt} ({reason})")
         for sc, lf in strong_hits:
             lines.append(f"- ⚡ {lf.uri} — {lf.summary[:90]}")
         recall_msg = "\n".join(lines)
 
         try:
-            sid = _extract_session_id(event, source)
             recalled_uris = [lf.uri for _, lf in strong_hits]
-            if recalled_uris:
-                syn.record_telemetry_event(
-                    kind="recall",
-                    session_id=sid,
-                    uri=recalled_uris[0],
-                    root=str(r),
-                    payload={
-                        "title": "Auto-Recall",
-                        "summary": f"Recalled {len(recalled_uris)} leaf(s) via {source} hook",
-                        "recalled": recalled_uris,
-                        "antibodies": [ab.target_uri for ab in antibodies] + [k[1] for k in seen_ab],
-                    },
-                )
+            ab_targets = [ab.target_uri for ab in antibodies] + [tgt for _, tgt, _ in persisted_abs]
+            primary_uri = recalled_uris[0] if recalled_uris else (persisted_abs[0][0] if persisted_abs else antibodies[0].target_uri)
+            syn.record_telemetry_event(
+                kind="recall",
+                session_id=sid,
+                uri=primary_uri,
+                root=str(r),
+                payload={
+                    "title": "Auto-Recall",
+                    "summary": f"Recalled {len(recalled_uris)} leaf(s), {len(ab_targets)} antibody(ies) via {source} hook",
+                    "prompt_hash": prompt_hash,
+                    "recalled": recalled_uris,
+                    "antibodies": ab_targets,
+                },
+            )
         except Exception:
             pass
 
