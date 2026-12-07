@@ -64,8 +64,9 @@ def inspect_host_hooks(home: Optional[pathlib.Path] = None) -> Dict[str, bool]:
 
 
 def install_host_hooks(home: Optional[pathlib.Path] = None) -> List[Dict[str, object]]:
-    """Idempotently install passive PostToolUse (`orgn tap`) & UserPromptSubmit (`orgn hook recall`) hooks."""
+    """Idempotently install passive PostToolUse (`orgn tap`) & recall (`orgn hook recall`) hooks."""
     h = home or pathlib.Path.home()
+    orgn_bin = shutil.which("orgn") or "orgn"
     results: List[Dict[str, object]] = []
 
     # 1. Antigravity plugin hook (~/.gemini/config/plugins/organon-tap/)
@@ -79,7 +80,7 @@ def install_host_hooks(home: Optional[pathlib.Path] = None) -> List[Dict[str, ob
             json.dumps(
                 {
                     "name": "organon-tap",
-                    "version": "1.0.0",
+                    "version": "1.1.0",
                     "description": "Passive Organon Context OS telemetry tap & auto-recall hooks",
                 },
                 indent=2,
@@ -92,25 +93,21 @@ def install_host_hooks(home: Optional[pathlib.Path] = None) -> List[Dict[str, ob
                 "enabled": True,
                 "PostToolUse": [
                     {
-                        "matcher": "read_file|call_mcp_tool",
+                        "matcher": "read_file|view_file|edit_file|write_file|call_mcp_tool",
                         "hooks": [
                             {
                                 "type": "command",
-                                "command": "orgn tap --source antigravity",
+                                "command": f"{orgn_bin} tap --source antigravity",
                                 "timeout": 5,
                             }
                         ],
                     }
                 ],
-                "UserPromptSubmit": [
+                "PreInvocation": [
                     {
-                        "hooks": [
-                            {
-                                "type": "command",
-                                "command": "orgn hook recall --source antigravity",
-                                "timeout": 5,
-                            }
-                        ]
+                        "type": "command",
+                        "command": f"{orgn_bin} hook recall --source antigravity",
+                        "timeout": 5,
                     }
                 ],
             }
@@ -136,51 +133,75 @@ def install_host_hooks(home: Optional[pathlib.Path] = None) -> List[Dict[str, ob
             data["hooks"] = hooks_obj
 
         changed = False
+        desired_post = {
+            "matcher": "Read|Edit|Write|mcp__.*",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": f"{orgn_bin} tap --source claude",
+                    "timeout": 5,
+                }
+            ],
+        }
         post_list = hooks_obj.setdefault("PostToolUse", [])
-        if isinstance(post_list, list) and not any("orgn tap" in json.dumps(item) for item in post_list):
-            post_list.append(
-                {
-                    "matcher": "Read|mcp__.*",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": "orgn tap --source claude",
-                            "timeout": 5,
-                        }
-                    ],
-                }
-            )
-            changed = True
+        if isinstance(post_list, list):
+            updated_existing = False
+            for idx, item in enumerate(post_list):
+                if "orgn tap" in json.dumps(item):
+                    if item != desired_post:
+                        post_list[idx] = desired_post
+                        changed = True
+                    updated_existing = True
+                    break
+            if not updated_existing:
+                post_list.append(desired_post)
+                changed = True
 
+        desired_prompt = {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": f"{orgn_bin} hook recall --source claude",
+                    "timeout": 5,
+                }
+            ]
+        }
         prompt_list = hooks_obj.setdefault("UserPromptSubmit", [])
-        if isinstance(prompt_list, list) and not any("orgn hook recall" in json.dumps(item) for item in prompt_list):
-            prompt_list.append(
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": "orgn hook recall --source claude",
-                            "timeout": 5,
-                        }
-                    ]
-                }
-            )
-            changed = True
+        if isinstance(prompt_list, list):
+            updated_existing = False
+            for idx, item in enumerate(prompt_list):
+                if "orgn hook recall" in json.dumps(item):
+                    if item != desired_prompt:
+                        prompt_list[idx] = desired_prompt
+                        changed = True
+                    updated_existing = True
+                    break
+            if not updated_existing:
+                prompt_list.append(desired_prompt)
+                changed = True
 
-        compact_list = hooks_obj.setdefault("PreCompact", [])
-        if isinstance(compact_list, list) and not any("orgn tap" in json.dumps(item) for item in compact_list):
-            compact_list.append(
+        desired_compact = {
+            "hooks": [
                 {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": "orgn tap --source claude --event pre-compact",
-                            "timeout": 5,
-                        }
-                    ]
+                    "type": "command",
+                    "command": f"{orgn_bin} tap --source claude --event pre-compact",
+                    "timeout": 5,
                 }
-            )
-            changed = True
+            ]
+        }
+        compact_list = hooks_obj.setdefault("PreCompact", [])
+        if isinstance(compact_list, list):
+            updated_existing = False
+            for idx, item in enumerate(compact_list):
+                if "orgn tap" in json.dumps(item):
+                    if item != desired_compact:
+                        compact_list[idx] = desired_compact
+                        changed = True
+                    updated_existing = True
+                    break
+            if not updated_existing:
+                compact_list.append(desired_compact)
+                changed = True
 
         if changed:
             settings_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

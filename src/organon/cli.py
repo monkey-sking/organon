@@ -372,7 +372,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "tap":
-        return run_tap_from_stdin(source=args.source, event_kind=args.event)
+        rc = run_tap_from_stdin(source=args.source, event_kind=args.event)
+        if args.source == "antigravity":
+            print("{}")
+        return rc
 
     if args.command == "hook":
         if args.hook_action == "recall":

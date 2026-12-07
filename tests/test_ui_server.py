@@ -320,6 +320,50 @@ class OrganonUIServerTestCase(unittest.TestCase):
         evs = self.tree.synapses_for_root(self.repo).recent_telemetry_events(limit=5)
         self.assertTrue(any(e["uri"] == "skill://wal-doctor" and e["session_id"] == "antigravity:s1" for e in evs))
 
+        # Antigravity protojson camelCase toolCall payload + global rule + bootstrap + prefixed MCP
+        ag_gemini_rule = self.home / ".gemini" / "GEMINI.md"
+        ag_gemini_rule.parent.mkdir(parents=True, exist_ok=True)
+        ag_gemini_rule.write_text("# Global Rules\n", encoding="utf-8")
+        ag_rule_ev = {
+            "hookEventName": "PostToolUse",
+            "conversationId": "conv-ag-42",
+            "workspacePaths": [str(self.repo)],
+            "toolCall": {"id": "t1", "name": "edit_file", "args": {"Path": str(ag_gemini_rule)}},
+        }
+        inferred_rule = infer_uri_from_hook_event(ag_rule_ev, home=self.home)
+        self.assertIsNotNone(inferred_rule)
+        self.assertEqual(inferred_rule[0], "rule://global/GEMINI.md")
+
+        ag_boot = self.home / ".ai-memory" / "BOOTSTRAP.md"
+        ag_boot.parent.mkdir(parents=True, exist_ok=True)
+        ag_boot.write_text("# Bootstrap\n", encoding="utf-8")
+        ag_boot_ev = {
+            "conversationId": "conv-ag-42",
+            "cwd": str(self.repo),
+            "toolCall": {"id": "t2", "name": "read_file", "args": {"Path": str(ag_boot)}},
+        }
+        inferred_boot = infer_uri_from_hook_event(ag_boot_ev, home=self.home)
+        self.assertIsNotNone(inferred_boot)
+        self.assertEqual(inferred_boot[0], "memory://bootstrap")
+
+        ag_mcp_ev = {
+            "conversationId": "conv-ag-42",
+            "cwd": str(self.repo),
+            "toolCall": {
+                "id": "t3",
+                "name": "call_mcp_tool",
+                "args": {"ServerName": "magpie", "ToolName": "mailflare__list_emails", "Arguments": {}},
+            },
+        }
+        inferred_ag_mcp = infer_uri_from_hook_event(ag_mcp_ev, home=self.home)
+        self.assertIsNotNone(inferred_ag_mcp)
+        self.assertEqual(inferred_ag_mcp[0], "mcp://mailflare")
+
+        rc2 = run_tap_from_stdin(source="antigravity", db_path=self.db_path, raw_stdin=json.dumps(ag_boot_ev), home=self.home)
+        self.assertEqual(rc2, 0)
+        evs2 = self.tree.synapses_for_root(self.repo).recent_telemetry_events(limit=5)
+        self.assertTrue(any(e["uri"] == "memory://bootstrap" and e["session_id"] == "antigravity:conv-ag-42" for e in evs2))
+
     def test_fts5_bitemporal_hooks_roles_workspaces_and_antibody_api(self) -> None:
         # 1. FTS5 BM25 hybrid search works on English + CJK
         syn = self.tree.synapses_for_root(self.repo)
@@ -343,16 +387,61 @@ class OrganonUIServerTestCase(unittest.TestCase):
         h_status = inspect_host_hooks(home=self.home)
         self.assertTrue(h_status["antigravity"])
         self.assertTrue(h_status["claude"])
+        ag_hooks_obj = json.loads((self.home / ".gemini" / "config" / "plugins" / "organon-tap" / "hooks.json").read_text(encoding="utf-8"))
+        self.assertIn("PreInvocation", ag_hooks_obj["organon-tap"])
+        self.assertNotIn("UserPromptSubmit", ag_hooks_obj["organon-tap"])
 
-        # 4. UserPromptSubmit hook recall
+        # 4. UserPromptSubmit & Antigravity PreInvocation hook recall (including persisted antibodies)
+        syn.add_antibody("doc://docs/sync-engine.md", "doc://docs/retro/retro-sqlite-wal.md", hazard="Check WAL lock before write")
         rc, recall_txt = run_hook_recall(
-            source="antigravity",
+            source="claude",
             root=self.repo,
             db_path=self.db_path,
             raw_stdin=json.dumps({"prompt": "How should I handle SQLite WAL lock in sync-engine?", "cwd": str(self.repo)}),
+            home=self.home,
         )
         self.assertEqual(rc, 0)
         self.assertIn("[Organon Auto-Recall]", recall_txt)
+        self.assertIn("Check WAL lock before write", recall_txt)
+
+        rc_ag1, recall_ag1 = run_hook_recall(
+            source="antigravity",
+            root=self.repo,
+            db_path=self.db_path,
+            raw_stdin=json.dumps(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 1,
+                    "conversationId": "conv-ag-99",
+                    "lastUserInput": "How should I handle SQLite WAL lock in sync-engine?",
+                    "cwd": str(self.repo),
+                }
+            ),
+            home=self.home,
+        )
+        self.assertEqual(rc_ag1, 0)
+        ag_json = json.loads(recall_ag1)
+        self.assertIn("injectSteps", ag_json)
+        self.assertIn("[Organon Auto-Recall]", ag_json["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertIn("Check WAL lock before write", ag_json["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+        rc_ag2, recall_ag2 = run_hook_recall(
+            source="antigravity",
+            root=self.repo,
+            db_path=self.db_path,
+            raw_stdin=json.dumps(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 2,
+                    "conversationId": "conv-ag-99",
+                    "lastUserInput": "How should I handle SQLite WAL lock in sync-engine?",
+                    "cwd": str(self.repo),
+                }
+            ),
+            home=self.home,
+        )
+        self.assertEqual(rc_ag2, 0)
+        self.assertEqual(recall_ag2, "{}")
 
         # 5. Role-scoped MCP tool groups
         scoped = filter_mcp_servers_for_role("verifier", ["organon", "chrome-devtools", "gmail", "lark", "git"], root=self.repo)
