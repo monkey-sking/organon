@@ -494,13 +494,17 @@ def run_hook_recall(
         all_signals = en_signals + cjk_signals
         clean_query = " ".join(all_signals).strip()
 
-        antibodies = scan_retro_antibodies(
-            r,
-            prompt,
-            limit=2,
-            home=tree.home,
-            mounts_path=tree.mounts_path,
-            include_global_mounts=tree.include_global_mounts,
+        antibodies = (
+            scan_retro_antibodies(
+                r,
+                clean_query,
+                limit=2,
+                home=tree.home,
+                mounts_path=tree.mounts_path,
+                include_global_mounts=tree.include_global_mounts,
+            )
+            if clean_query
+            else []
         )
 
         strong_hits = []

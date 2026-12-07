@@ -252,6 +252,15 @@ def _scan_declarative_antibodies(root: pathlib.Path, query_text: str) -> List[Tu
     return out
 
 
+_IMMUNE_STOPWORDS_EN = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do",
+    "does", "for", "from", "had", "has", "have", "how", "if", "in", "into",
+    "is", "it", "me", "my", "no", "not", "of", "on", "or", "our", "so",
+    "that", "the", "this", "to", "up", "was", "we", "were", "what", "when",
+    "where", "who", "why", "will", "with", "you", "your",
+}
+
+
 def scan_retro_antibodies(
     root: Optional[pathlib.Path],
     query_text: str,
@@ -261,7 +270,8 @@ def scan_retro_antibodies(
     include_global_mounts: bool = True,
 ) -> List[SynapseEdge]:
     """Scan active repo & mounted retro/postmortem/incident docs + .agents/antibodies.json."""
-    terms, cjk_chars, phrase = tokenize_query(query_text)
+    raw_terms, cjk_chars, phrase = tokenize_query(query_text)
+    terms = [t for t in raw_terms if t not in _IMMUNE_STOPWORDS_EN]
     if not terms and not cjk_chars:
         return []
 

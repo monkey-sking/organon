@@ -2,16 +2,46 @@
 
 English | [简体中文](./README.zh-CN.md) | [Changelog](./CHANGELOG.md)
 
-**Organ (Brain & Immune) · Organism (Reflex & Sleep) · Organization (Roles & Separation of Powers)**  
-A zero-dependency, local-first Context OS (`v0.6.0`) for AI coding agents (Antigravity, Claude Code, Codex, Cursor, OpenCode) and headless runners.
+A **zero-dependency, local-first Context OS (`v0.6.0`)** for AI coding agents (Antigravity, Claude Code, Codex, Cursor, OpenCode) and headless runners.
 
-> **Triple Etymology**: **Organ** (cortical sparse tree & immune antibodies) · **Organism** (0-token spinal reflexes & sleep consolidation) · **Organization** (scoped roles & separation of powers)—while paying homage to Aristotle's *Organon* (*instrument of thought*).
+Unifies fragmented `mcp://`, `skill://`, `rule://`, `doc://`, and `memory://` into **one lazy MCP entry**—with **$0 embedding/LLM fees**, **automatic historical incident (`retro*`) safeguards**, and **byte-for-byte reversible config slimming**.
+
+```bash
+# 30-second zero-risk audit (read-only: modifies 0 bytes, measures exact token waste)
+uv tool install git+https://github.com/monkey-sking/organon.git
+orgn slim --root /path/to/your-repo
+```
 
 ![Organon Knowledge Map Web UI](./docs/assets/ui-knowledge-map.png)
 
 ---
 
-## Why Organon?
+## Why Trust Organon? (Honest Comparison & Boundaries)
+
+Before adding any layer to your coding-agent stack, two fair questions matter: **How does it compare against what I already have (or popular alternatives)?** and **Why should I trust it won't silently drop rules or break my local configs?**
+
+### 1. Where Organon Wins — and When NOT to Use It
+
+| Alternative | Approach | Where Organon Wins | Where the Alternative Wins (Honest Trade-off) |
+| --- | --- | --- | --- |
+| **Native Host Bare** *(Claude Code / Cursor / Codex + `CLAUDE.md` + `rg`)* | Built-in rules + grep + native Tool Search | Unifies **multi-host** rules/MCP/memory in one place; auto-links `retro*` postmortems & reflex gates to specs without stuffing `AGENTS.md`; reversible `orgn slim` audit/migration | **Skip Organon** for small single-host repos (`<20` docs, 1–2 MCPs)—native files + `rg` are simpler |
+| **OpenViking** *(Volcengine, AGPL-3.0)* | Heavy Context DB (`viking://` + RAGFS + vectors + LLM summaries) | **Zero dependencies (`dependencies = []`), zero vector DB, $0 embedding/LLM cost**, MIT license, built-in MCP lazy proxy + role separation + `orgn slim` | Vector search beats FTS5 on **zero-lexical-overlap semantic paraphrases**; OpenViking also handles PDF/multimodal & distributed storage |
+| **QMD** *(`tobi/qmd`)* | Local Markdown hybrid search (SQLite FTS5 + local GGUF embeddings + rerank) | Covers **all 5 branches** (`skill/rule/mcp/memory/doc`) + cross-branch synapses & `retro*` antibodies; no GGUF model download or cold-start RAM | For **pure Markdown / Obsidian semantic search**, QMD's local embedding + rerank pipeline has higher paraphrase recall |
+| **claude-mem / Mem0 / Letta** | Session capture + LLM memory compression + vector recall | **Zero-loss source citations** (exact lines of original Markdown, never LLM-rewritten summaries); passive `orgn hook recall` fixes agent omission at $0 | Organon is strictly the **Read & Attention Plane**—it does not mine casual chat into user-persona profiles (pair with AMH or use Mem0/claude-mem for that) |
+| **lazy-mcp / MetaMCP** | MCP tool-schema lazy proxy / gateway only | Breaks **knowledge silos**: one local process unifies MCP lazy proxy + rules + skills + docs + incident antibodies with zero Docker/DB ops | For **enterprise multi-tenant cloud MCP gateways & team RBAC**, use MetaMCP |
+
+### 2. Four Verifiable Safety Guarantees
+
+1. **Read-only by default**: `orgn slim --root .` without `--apply` touches **0 bytes** (verified by SHA-256 tree hash).
+2. **Byte-for-byte rollback**: Every `orgn slim --apply` writes a manifest backup; `orgn slim --restore` restores modified host/repo configs **100% SHA-256 byte-for-byte**.
+3. **Zero dependencies & secret-safe**: Pure Python 3.10+ stdlib (`dependencies = []`), 100% local, zero cloud telemetry, and automatic MCP token redaction (`***REDACTED***`).
+4. **White-box observability**: `orgn ui` **Live Flow** shows the exact slice, synapse, and `🛡️` antibody injected into every turn—no hidden black-box prompt rewriting.
+
+---
+
+## Why Organon? (Architecture Philosophy)
+
+> **Triple Etymology**: **Organ** (cortical sparse tree & immune antibodies) · **Organism** (0-token spinal reflexes & sleep consolidation) · **Organization** (scoped roles & separation of powers)—while paying homage to Aristotle's *Organon* (*instrument of thought*).
 
 Stuffing 200 MCP tools, 80 skills, 300 docs, and 60 KB of historical memory into every system prompt is equivalent to forcing **100% of a brain's neurons to fire at once**—causing attention rot, silent rule truncation, runaway token costs, and repeated regressions.
 
@@ -171,7 +201,30 @@ Organon ships 4 language-agnostic built-in roles (auto-detecting `Scripts/` or `
 
 ---
 
-## 5. Real-World Benchmark
+## 5. Reproducible Baseline Benchmark & Real-World Audit
+
+### A. Head-to-Head Reproducible Benchmark (Run It Yourself)
+
+Run the self-contained, zero-network, zero-API-key comparison harness on your own machine:
+
+```bash
+python3 benchmarks/compare_baselines.py
+```
+
+Measured on a deterministic synthetic multi-host workspace (**94 active leaves**: 40 engineering specs, 8 `retro-*.md` incidents, 24 skills, bloated `AGENTS.md`, 12 direct MCP servers per host, 28 KB `MEMORY.md` + **12 deprecated `docs/archive/` files**):
+
+| Strategy | Startup Tokens / Session | Domain+CJK Top-3 Recall | Auto `retro` Safety Recall (`🛡️`) | Archive Contamination | Hook Noise FP | Paraphrase Recall (0 Lexical Overlap) | Extra API Cost |
+| --- | ---: | :---: | :---: | :---: | :---: | :---: | ---: |
+| **A. Eager Dump** *(12 MCPs + full rules/skills/MEMORY)* | ~43,237 | N/A | 0/10 (0%) | High | N/A | N/A | $0 |
+| **B. Manual Slim + `grep`** *(2 MCPs + raw lexical scan)* | ~3,047 | 10/10 (100%) | 0/10 (0%) | 1/10 | N/A | 1/3 | $0 |
+| **C. Lazy MCP Proxy Only** *(`mcp-meta` / `lazy-mcp` style)* | ~28,997 | N/A (MCP only) | 0/10 (0%) | N/A | N/A | N/A | $0 |
+| **D. Organon (`orgn`)** | **~994** (-97.7%) | **10/10 (100%)** | **10/10 (100%)** | **0/10** | **0/3 (0%)** | **0/3** *(honest FTS5 limit)* | **$0** |
+
+- **Speed & slice footprint**: Median **`27.8 ms`** (`search` + `L2 activate` + passive `hook recall`), **`12.1 ms`** on unrelated prompts, median **`16 lines`** loaded per L2 activation.
+- **Automated Trust Proofs (verified in `tests/test_benchmark_harness.py`)**: read-only `orgn slim` 0-byte diff = **PASS** · `--apply` → `--restore` SHA-256 byte-for-byte rollback = **PASS** · MCP secret redaction (`***REDACTED***`) = **PASS** · 0-token `scripts/gate.sh` reflex detection = **PASS**.
+- **Explicit limitation shown above**: On pure zero-lexical-overlap paraphrases (e.g., querying *"prevent customer overcharging when upstream network packets hiccup"* against a doc phrased strictly as *"billing webhook idempotency ledger"*), FTS5 scores **0/3**. If fuzzy semantic recall is your top priority, pair or replace with a vector engine such as OpenViking or QMD.
+
+### B. Production Workspace Blind Test (313 Leaves)
 
 Evaluated in a zero-prior-context `codex exec` run against a production codebase containing **313 context leaves** (`104` skills, `173` docs, `7` rule files, `20` MCP servers, `9` memory topics; **~561 KB** of raw markdown/config):
 

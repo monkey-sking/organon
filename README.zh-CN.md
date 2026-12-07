@@ -2,16 +2,46 @@
 
 [English](./README.md) | 简体中文 | [更新日志](./CHANGELOG.md)
 
-**Organ (Brain & Immune) · Organism (Reflex & Sleep) · Organization (Roles & Separation of Powers)**  
-面向所有 AI Agent（Antigravity、Claude Code、Codex、Cursor、OpenCode）与 Headless Runner 的零依赖本地上下文操作系统（`v0.6.0`）。
+面向所有 AI Agent（Antigravity、Claude Code、Codex、Cursor、OpenCode）与 Headless Runner 的**零依赖本地上下文操作系统（`v0.6.0`）**。
 
-> **词源三关**：**Organ**（器官：大脑皮层与免疫系统）· **Organism**（生命体：脊髓反射与睡眠修剪）· **Organization**（社会组织：岗位分工与三权分立），同时致敬亚里士多德方法论总集 *Organon*（工具论）。
+把分散的 `mcp://`、`skill://`、`rule://`、`doc://`、`memory://` 收口为 **1 个懒加载 MCP 入口**——**0 第三方依赖、$0 Embedding/LLM 费用、自动关联历史踩坑（`retro*`）防复发、一键瘦身且支持字节级无损回滚**。
+
+```bash
+# 30 秒零风险体检（默认只读：修改 0 字节，直接算出你当前每轮浪费了多少 Token）
+uv tool install git+https://github.com/monkey-sking/organon.git
+orgn slim --root /path/to/your-repo
+```
 
 ![Organon 知识地图本地控制台](./docs/assets/ui-knowledge-map.png)
 
 ---
 
-## 为什么需要 Organon？
+## 为什么值得信？（竞品对比、适用边界与零风险自证）
+
+往自己的 AI 开发流里插任何一层工具之前，最该问的两个问题是：**跟我现在裸跑或主流开源方案对比，差距到底在哪？** 以及 **凭什么相信它不会悄悄漏掉关键规则，或把我的本地配置改坏？**
+
+### 1. 跟谁对比：赢在哪，以及什么情况**不要**用 Organon
+
+| 对标方案 | 核心路线 | Organon 赢在哪 | 对方赢在哪（坦诚取舍） |
+| --- | --- | --- | --- |
+| **宿主原生裸跑**<br>*(Claude Code / Cursor / Codex + `CLAUDE.md` + `rg`)* | 原生规则文件 + `rg` + 原生 Tool Search | **跨宿主统一**（一套规则/MCP/记忆通吃 5+ 宿主）；读 spec 时自动浮出关联 `retro*` 历史事故和校验门禁，不用把每条踩坑塞进总规则；内置 `orgn slim` 无损瘦身 | **单宿主小仓库（`<20` 文档、1–2 个 MCP）别装 Organon**，原生文件 + `rg` 更轻更直接 |
+| **OpenViking**<br>*(字节火山引擎，AGPL-3.0)* | 重型 Context DB（`viking://` + RAGFS + 向量检索 + LLM 摘要） | **零第三方依赖（`dependencies = []`）、零向量库、$0 Embedding/摘要费**、MIT 协议；原生集成 MCP 懒加载代理 + 角色分权 + `orgn slim` | **零词面重叠的模糊语义改写查询**，向量检索强于 FTS5；OpenViking 也支持 PDF/多模态与分布式存储 |
+| **QMD**<br>*(`tobi/qmd`)* | 本地 Markdown 混合检索（SQLite FTS5 + 本地 GGUF Embedding + Rerank） | 统一寻址 **5 大分支**（`skill/rule/mcp/memory/doc`）+ 跨分支突触联想与历史踩坑抗体；无需下载 GGUF 本地模型、零冷启动内存负担 | **只搜个人 Markdown / Obsidian 笔记**时，QMD 的本地向量 + Rerank 语义精度更高 |
+| **claude-mem / Mem0 / Letta** | 抓对话 → LLM 压缩记忆 → 向量召回 | **原文无损溯源**（永远返回原始 Markdown/规则的精确行段，不做 LLM 二次改写且 $0 后台压缩费）；被动 `orgn hook recall` 解决 Agent 忘调工具问题 | Organon 专注**读与注意力路由平面**，不从闲聊里自动提炼用户画像（写记忆请搭配 AMH 或直接用 Mem0 / claude-mem） |
+| **lazy-mcp / MetaMCP** | 纯 MCP Tool Schema 懒加载代理 / 网关 | 打破**工具与知识孤岛**：单进程同时收口 MCP 代理 + 规则 + 技能 + 文档 + 历史事故，零 Docker/数据库运维 | **企业多租户云端 MCP 网关、团队集中 RBAC 鉴权**请选 MetaMCP |
+
+### 2. 四条可代码验证的安全底线
+
+1. **默认只读零写入**：不加 `--apply` 运行 `orgn slim --root .` 保证修改 **0 字节**（SHA-256 校验通过）。
+2. **字节级一键回滚**：每次 `orgn slim --apply` 自动写入 manifest 备份；`orgn slim --restore` 将所有改动过的宿主与仓库配置 **100% SHA-256 字节级还原**。
+3. **零依赖且自动脱敏**：纯 Python 3.10+ 标准库（`dependencies = []`），全本地运行、零云端上报，MCP 配置里的 Token 自动脱敏为 `***REDACTED***`。
+4. **白盒可审计**：打开 `orgn ui` 的 **Live Flow**，亲眼核对每次对话到底注入了哪几行正文、哪条突触与哪个 `🛡️` 抗体，绝不黑盒改写上下文。
+
+---
+
+## 为什么需要 Organon？（架构设计理念）
+
+> **词源三关**：**Organ**（器官：大脑皮层与免疫系统）· **Organism**（生命体：脊髓反射与睡眠修剪）· **Organization**（社会组织：岗位分工与三权分立），同时致敬亚里士多德方法论总集 *Organon*（工具论）。
 
 把 200 个工具、80 个技能、300 篇文档和 60 KB 历史记忆全塞进系统提示词，等于让大脑 **100% 神经元同时放电**——注意力腐化、规则截断、Token 暴涨、重复踩坑。
 
@@ -171,7 +201,28 @@ flowchart LR
 
 ---
 
-## 五、真实大项目盲测数据
+## 五、可复跑对照组评测与真实盲测数据
+
+### 1. 同条件对照组评测（零联网、零 API Key，本机一键复跑）
+
+```bash
+python3 benchmarks/compare_baselines.py
+```
+
+在内置的确定性多宿主测试仓库（**94 个活跃叶子**：40 篇工程规范、8 篇 `retro-*.md` 历史事故、24 个技能、膨胀的 `AGENTS.md`、每宿主 12 个直连 MCP、28 KB `MEMORY.md` + **12 篇已废弃 `docs/archive/` 归档**）上，4 种策略同场实测：
+
+| 策略 | 单会话启动 Token | 领域+中文 Top-3 召回 | 自动 `retro` 防坑召回（`🛡️`） | 废弃归档污染 | 无关闲聊 Hook 误触发 | 零词面重叠改写召回 | 额外 API 费用 |
+| --- | ---: | :---: | :---: | :---: | :---: | :---: | ---: |
+| **A. 全量直塞基线** *（12 MCP + 全量规则/技能/MEMORY）* | ~43,237 | N/A | 0/10 (0%) | 高 | N/A | N/A | $0 |
+| **B. 手工精简 + `grep`** *（2 MCP + 原生关键词检索）* | ~3,047 | 10/10 (100%) | 0/10 (0%) | 1/10 | N/A | 1/3 | $0 |
+| **C. 纯 MCP 懒加载代理** *（`mcp-meta` / `lazy-mcp` 路线）* | ~28,997 | N/A（仅管 MCP） | 0/10 (0%) | N/A | N/A | N/A | $0 |
+| **D. Organon (`orgn`)** | **~994** (-97.7%) | **10/10 (100%)** | **10/10 (100%)** | **0/10** | **0/3 (0%)** | **0/3** *（FTS5 诚实边界）* | **$0** |
+
+- **延迟与读取体积**：`search` + `L2 activate` + 被动 `hook recall` 中位耗时 **`27.8 ms`**（无关闲聊 Hook 判定 **`12.1 ms`**），单次 L2 激活中位仅读 **`16 行`**。
+- **自动化信任校验（同步纳入 `tests/test_benchmark_harness.py`）**：只读 `orgn slim` 修改 0 字节 = **PASS** · `--apply` → `--restore` SHA-256 字节级还原 = **PASS** · MCP 密钥脱敏（`***REDACTED***`）= **PASS** · 0-Token `scripts/gate.sh` 反射门禁探测 = **PASS**。
+- **明确公开的边界**：在**零词面重叠的纯语义改写**题上（例如文档写 `billing webhook idempotency ledger`，用户问 *"prevent customer overcharging when upstream network packets hiccup"*），纯 SQLite FTS5 得分为 **0/3**。如果模糊语义改写召回是你的第一需求，请选或搭配带向量检索的 OpenViking / QMD。
+
+### 2. 真实大项目盲测数据（313 个上下文叶子）
 
 在包含 **313 个上下文叶子**（`104` 个技能、`173` 篇文档、`7` 份规则、`20` 个 MCP 服务、`9` 个记忆主题，原始文本约 **561 KB**）的真实生产工作区中，使用零背景提示的 `codex exec` 盲测：
 
