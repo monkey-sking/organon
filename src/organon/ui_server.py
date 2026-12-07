@@ -64,7 +64,7 @@ def _parse_antibody_reason(reason: str) -> Tuple[str, List[str]]:
         else:
             hazard_bits.append(p)
     hazard = " — ".join(hazard_bits) if hazard_bits else cleaned
-    return hazard[:160], guards
+    return hazard[:320], guards
 
 
 def _estimate_total_vault_bytes(tree: OrganonTree, root: pathlib.Path, leaves: List[LeafNode]) -> int:
@@ -97,6 +97,10 @@ def _estimate_total_vault_bytes(tree: OrganonTree, root: pathlib.Path, leaves: L
     return max(total, 4096)
 
 
+def _effective_home(tree: OrganonTree) -> pathlib.Path:
+    return (tree.home or pathlib.Path.home()).resolve()
+
+
 def build_flow_for_uri(
     tree: OrganonTree,
     uri: str,
@@ -109,6 +113,8 @@ def build_flow_for_uri(
 ) -> Optional[Dict[str, Any]]:
     reflex_gates = _auto_detect_reflex_gates(root, "verifier")
 
+    ev_kind = "inspect"
+    src_root_str = str(root)
     if event_row is not None:
         ev_payload = event_row.get("payload") or {}
         src_uri = str(event_row["uri"])
@@ -122,7 +128,17 @@ def build_flow_for_uri(
         subtitle = str(ev_payload.get("summary") or (src_leaf.summary if src_leaf else ""))
         ts = float(event_row.get("ts") or time.time())
         session_id = str(event_row.get("session_id") or "live")
+        ev_kind = str(event_row.get("kind") or "activate")
+        raw_ev_root = str(event_row.get("root") or "").strip()
+        if raw_ev_root:
+            try:
+                cand_r = pathlib.Path(raw_ev_root).resolve()
+                if cand_r.is_dir() and cand_r != cand_r.parent:
+                    src_root_str = str(cand_r)
+            except OSError:
+                pass
     else:
+        ev_kind = mode
         node, rendered, edges = tree.activate(uri, root=root, record_hebbian=False)
         if node is None:
             return None
@@ -176,8 +192,17 @@ def build_flow_for_uri(
         ]
 
     recalled_cards: List[Dict[str, Any]] = []
-    for item in raw_recalled[:4]:
-        t_uri = str(item.get("uri") or "")
+    for item in raw_recalled[:6]:
+        if isinstance(item, str):
+            t_uri = item.strip()
+            item_dict: Dict[str, Any] = {"uri": t_uri}
+        elif isinstance(item, dict):
+            t_uri = str(item.get("uri") or "").strip()
+            item_dict = item
+        else:
+            continue
+        if not t_uri:
+            continue
         lf = by_uri.get(t_uri) or by_uri.get(t_uri.split("#", 1)[0])
         br = t_uri.split("://", 1)[0] if "://" in t_uri else "doc"
         recalled_cards.append(
@@ -185,19 +210,28 @@ def build_flow_for_uri(
                 "uri": t_uri,
                 "short_name": _short_uri_label(t_uri),
                 "branch": br,
-                "kind": str(item.get("kind") or "innate"),
-                "coactivations": int(item.get("coactivations") or 0),
-                "weight": float(item.get("weight") or 0.7),
-                "reason": str(item.get("reason") or ""),
-                "summary": (lf.summary if lf else str(item.get("reason") or ""))[:140],
+                "kind": str(item_dict.get("kind") or "innate"),
+                "coactivations": int(item_dict.get("coactivations") or 0),
+                "weight": float(item_dict.get("weight") or 0.7),
+                "reason": str(item_dict.get("reason") or ""),
+                "summary": (lf.summary if lf else str(item_dict.get("reason") or ""))[:140],
             }
         )
 
     shield_cards: List[Dict[str, Any]] = []
     ab_guards: List[str] = []
-    for ab in raw_ab[:3]:
-        a_uri = str(ab.get("uri") or "")
-        hazard, guards = _parse_antibody_reason(str(ab.get("reason") or ""))
+    for ab in raw_ab[:6]:
+        if isinstance(ab, str):
+            a_uri = ab.strip()
+            ab_dict: Dict[str, Any] = {"uri": a_uri}
+        elif isinstance(ab, dict):
+            a_uri = str(ab.get("uri") or "").strip()
+            ab_dict = ab
+        else:
+            continue
+        if not a_uri:
+            continue
+        hazard, guards = _parse_antibody_reason(str(ab_dict.get("reason") or ""))
         for g in guards:
             if g not in ab_guards:
                 ab_guards.append(g)
@@ -207,7 +241,7 @@ def build_flow_for_uri(
                 "short_name": _short_uri_label(a_uri),
                 "hazard": hazard,
                 "guards": guards,
-                "weight": float(ab.get("weight") or 1.2),
+                "weight": float(ab_dict.get("weight") or 1.2),
             }
         )
 
@@ -221,10 +255,22 @@ def build_flow_for_uri(
     eff_total = max(total_vault_bytes, active_bytes)
     saved_pct = round(max(0.0, 100.0 * (1.0 - active_bytes / eff_total)), 1) if eff_total > 0 else 0.0
 
+    src_root_path = pathlib.Path(src_root_str)
+    home_resolved = _effective_home(tree)
+    try:
+        is_home_src = src_root_path.resolve() == home_resolved
+    except OSError:
+        is_home_src = False
+    root_name = "~ (Global)" if is_home_src else (src_root_path.name or src_root_str)
+
     return {
         "mode": mode,
+        "event_kind": ev_kind,
+        "repeat_count": 1,
         "ts": ts,
         "session_id": session_id,
+        "source_root": src_root_str,
+        "root_name": root_name,
         "source": {
             "uri": src_uri,
             "short_name": _short_uri_label(src_uri),
@@ -367,6 +413,8 @@ def list_known_workspaces(tree: OrganonTree, default_root: pathlib.Path) -> List
     """Return selectable repository roots (current root + recent telemetry roots)."""
     seen: Set[str] = set()
     out: List[Dict[str, str]] = []
+    excluded_sys_dirs = {"/tmp", "/private/tmp", "/var", "/private/var"}
+    home_resolved = _effective_home(tree)
 
     def _add(p: pathlib.Path) -> None:
         try:
@@ -374,10 +422,14 @@ def list_known_workspaces(tree: OrganonTree, default_root: pathlib.Path) -> List
         except OSError:
             return
         sp = str(rp)
+        # Never expose filesystem root (e.g. "/") or transient system directories
+        if rp == rp.parent or sp in excluded_sys_dirs:
+            return
         if sp in seen or not rp.is_dir():
             return
         seen.add(sp)
-        out.append({"root": sp, "name": rp.name or sp})
+        label = "~ (Global)" if rp == home_resolved else (rp.name or sp)
+        out.append({"root": sp, "name": label})
 
     _add(default_root)
     try:
@@ -386,7 +438,7 @@ def list_known_workspaces(tree: OrganonTree, default_root: pathlib.Path) -> List
             r_str = str(ev.get("root") or "").strip()
             if r_str:
                 cand = pathlib.Path(r_str)
-                if cand.is_dir() and cand != tree.home:
+                if cand.is_dir():
                     _add(cand)
     except Exception:
         pass
@@ -449,7 +501,29 @@ def build_ui_snapshot(
                 "reason": reason[:140],
             }
 
-    for row in syn.all_stored_edges():
+    stored_edges = syn.all_stored_edges()
+    active_antibodies: List[Dict[str, Any]] = []
+    seen_ab_pairs: Set[Tuple[str, str]] = set()
+    for row in stored_edges:
+        if row["kind"] == "antibody":
+            src_u = str(row["source_uri"])
+            dst_u = str(row["target_uri"])
+            if (src_u, dst_u) not in seen_ab_pairs:
+                seen_ab_pairs.add((src_u, dst_u))
+                hz, gds = _parse_antibody_reason(str(row.get("reason") or ""))
+                active_antibodies.append(
+                    {
+                        "id": f"{src_u}->{dst_u}",
+                        "source_uri": src_u,
+                        "target_uri": dst_u,
+                        "source_short": _short_uri_label(src_u),
+                        "target_short": _short_uri_label(dst_u),
+                        "hazard": hz,
+                        "guards": gds,
+                        "reason": str(row.get("reason") or ""),
+                        "weight": round(float(row.get("weight") or 1.3), 3),
+                    }
+                )
         _merge_edge(
             row["source_uri"],
             row["target_uri"],
@@ -555,23 +629,25 @@ def build_ui_snapshot(
         except OSError:
             return 0.0
 
-    def _is_repo_local(lf: LeafNode) -> bool:
-        if lf.branch in ("doc", "rule", "memory"):
-            if lf.uri.startswith(("rule://host/", "rule://global/")):
-                return False
-            return True
-        if lf.branch == "mcp":
-            return True
+    def _classify_scope(lf: LeafNode) -> Tuple[str, bool]:
+        if lf.uri.startswith(("doc://mount/", "rule://mount/", "skill://mount/", "memory://mount/")):
+            return ("mount", False)
+        if lf.uri.startswith(("rule://global/", "rule://host/")):
+            return ("global", False)
+        if lf.branch in ("doc", "rule"):
+            return ("repo", True)
+        if lf.branch in ("mcp", "memory"):
+            return ("global", True)
         if lf.path:
             cand = pathlib.Path(lf.path)
             if not cand.is_absolute():
-                return True
+                return ("repo", True)
             try:
                 cand.resolve().relative_to(r.resolve())
-                return True
+                return ("repo", True)
             except (ValueError, OSError):
-                return False
-        return False
+                return ("global", False)
+        return ("global", False)
 
     recent_act_uris: Set[str] = set()
     for ev in syn.recent_telemetry_events(limit=80):
@@ -587,6 +663,7 @@ def build_ui_snapshot(
         seen_card_uris.add(r_uri)
         st, d_left = _card_status(r_uri)
         eff_status = "active" if st == "orphan" and r_info["guards"] else st
+        is_mount_retro = r_uri.startswith("doc://mount/")
         columns["shields"].append(
             {
                 "uri": r_uri,
@@ -600,7 +677,8 @@ def build_ui_snapshot(
                 "coactivations": max_co_by_uri.get(r_uri, 0),
                 "guards": r_info["guards"],
                 "mtime": r_info["mtime"],
-                "repo_local": True,
+                "scope": "mount" if is_mount_retro else "repo",
+                "repo_local": not is_mount_retro,
                 "recently_active": r_uri in recent_act_uris,
             }
         )
@@ -616,6 +694,7 @@ def build_ui_snapshot(
             else "skills" if lf.branch == "skill"
             else "mem_mcp"
         )
+        scope, repo_local = _classify_scope(lf)
         columns[col_key].append(
             {
                 "uri": lf.uri,
@@ -629,7 +708,8 @@ def build_ui_snapshot(
                 "coactivations": max_co_by_uri.get(lf.uri, 0),
                 "guards": [],
                 "mtime": _leaf_mtime(lf),
-                "repo_local": _is_repo_local(lf),
+                "scope": scope,
+                "repo_local": repo_local,
                 "recently_active": lf.uri in recent_act_uris,
             }
         )
@@ -654,6 +734,9 @@ def build_ui_snapshot(
                             "coactivations": 0,
                             "guards": gds,
                             "mtime": 0.0,
+                            "scope": "global",
+                            "repo_local": False,
+                            "recently_active": cand_u in recent_act_uris,
                         }
                     )
 
@@ -668,23 +751,37 @@ def build_ui_snapshot(
         "orphan": sum(1 for c in all_cards if c["status"] == "orphan"),
     }
 
-    # Build Live Flow from recent telemetry events, or seed preview from top-connected doc/rule
-    recent_rows = syn.recent_telemetry_events(limit=10)
+    # Build Live Flow from recent telemetry events (activate + recall + checkpoint), collapsing consecutive duplicates
+    recent_rows = syn.recent_telemetry_events(limit=40)
     live_events: List[Dict[str, Any]] = []
     for ev in recent_rows:
-        if ev.get("kind") == "activate":
-            flow_obj = build_flow_for_uri(
-                tree,
-                str(ev["uri"]),
-                r,
-                total_vault_bytes,
-                len(all_cards),
-                by_uri,
-                mode="live",
-                event_row=ev,
-            )
-            if flow_obj is not None:
-                live_events.append(flow_obj)
+        ev_kind = str(ev.get("kind") or "")
+        if ev_kind not in ("activate", "recall", "checkpoint"):
+            continue
+        ev_uri = str(ev.get("uri") or "")
+        ev_sess = str(ev.get("session_id") or "live")
+        if (
+            live_events
+            and live_events[-1]["source"]["uri"] == ev_uri
+            and live_events[-1]["session_id"] == ev_sess
+            and live_events[-1]["event_kind"] == ev_kind
+        ):
+            live_events[-1]["repeat_count"] = int(live_events[-1].get("repeat_count") or 1) + 1
+            continue
+        flow_obj = build_flow_for_uri(
+            tree,
+            ev_uri,
+            r,
+            total_vault_bytes,
+            len(all_cards),
+            by_uri,
+            mode="live",
+            event_row=ev,
+        )
+        if flow_obj is not None:
+            live_events.append(flow_obj)
+            if len(live_events) >= 30:
+                break
 
     active_flow: Optional[Dict[str, Any]] = live_events[0] if live_events else None
     if active_flow is None:
@@ -731,11 +828,16 @@ def build_ui_snapshot(
         else (columns["docs"][0]["uri"] if columns["docs"] else (all_cards[0]["uri"] if all_cards else ""))
     )
 
+    covered_retro_targets = {ab["target_uri"] for ab in active_antibodies}
+    uncovered_retro_shields = sum(1 for r_u in retro_map if r_u not in covered_retro_targets)
+    shields_total_count = len(active_antibodies) + uncovered_retro_shields
+
     return {
         "meta": {
             "version": __version__,
             "root": str(r),
             "repo_name": r.name,
+            "is_home_root": r.resolve() == _effective_home(tree),
             "total_leaves": len(all_cards),
             "total_vault_bytes": total_vault_bytes,
             "mounts": ov["mounts"],
@@ -751,8 +853,10 @@ def build_ui_snapshot(
         "knowledge_map": {
             "default_selected_uri": default_selected_uri,
             "columns": columns,
+            "antibodies": active_antibodies,
             "edges": edges_list,
             "counts": health_counts,
+            "shields_total": shields_total_count,
         },
         "distill": {
             "ladder": {
@@ -761,9 +865,10 @@ def build_ui_snapshot(
                 "skills_count": len(columns["skills"]),
                 "guarded_retros_count": len(guarded_retros),
                 "rules_count": len(columns["rules"]),
-                "shields_count": len(columns["shields"]),
+                "shields_count": shields_total_count,
                 "roles_count": len(roles),
             },
+            "antibodies": active_antibodies,
             "promotions": promotions,
             "amh_bridge": dist_raw.get("amh_bridge") or {},
             "amh_corrections": amh_corr[:15],
@@ -1140,6 +1245,34 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
                     "target_uri": dst_u,
                     "guard": guard,
                     "amh_sync": amh_sync,
+                }
+            )
+            return
+
+        if parsed.path == "/api/disconnect":
+            src_u = str(body.get("source_uri") or "").strip()
+            dst_u = str(body.get("target_uri") or "").strip()
+            kind = str(body.get("kind") or "").strip() or None
+            bidirectional = bool(body.get("bidirectional", False))
+            reason = str(body.get("reason") or "Unbound via Organon UI").strip()
+            if not src_u or not dst_u:
+                self._send_json({"error": "source_uri and target_uri are required"}, status=400)
+                return
+            removed = syn.disconnect(
+                src_u,
+                dst_u,
+                bidirectional=bidirectional,
+                kind=kind,
+                reason=reason,
+            )
+            self.server.broadcaster.notify_now("disconnect")
+            self._send_json(
+                {
+                    "status": "ok",
+                    "removed": removed,
+                    "source_uri": src_u,
+                    "target_uri": dst_u,
+                    "kind": kind,
                 }
             )
             return

@@ -18,6 +18,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from organon.cli import build_parser
 from organon.hosts import inspect_host_hooks, install_host_hooks
+from organon.mounts import add_mount
 from organon.roles import filter_mcp_servers_for_role
 from organon.tap import infer_uri_from_hook_event, run_hook_recall, run_tap_from_stdin
 from organon.tree import OrganonTree
@@ -170,6 +171,12 @@ class OrganonUIServerTestCase(unittest.TestCase):
             "startOrStopTimelapse",
             "data-theme",
             "prefers-color-scheme",
+            "mapSidebar",
+            "dirToggleBtn",
+            "flowTimelineList",
+            "antibodiesCard",
+            "amhCard",
+            "/api/disconnect",
         ):
             self.assertIn(token, html)
         self.assertNotIn("autoPulse", html)
@@ -530,6 +537,114 @@ class OrganonUIServerTestCase(unittest.TestCase):
             self.assertIn("data:", joined)
         finally:
             conn.close()
+
+    def test_redesign_scope_antibodies_workspaces_and_live_flow_dedup(self) -> None:
+        # 1. Seed a global rule and an external mounted doc vault
+        g_rule = self.home / ".gemini" / "GEMINI.md"
+        g_rule.parent.mkdir(parents=True, exist_ok=True)
+        g_rule.write_text("# Global Gemini Rule\nAlways verify before claiming done.\n", encoding="utf-8")
+
+        ext_vault = self.base / "ext-vault"
+        ext_vault.mkdir(parents=True, exist_ok=True)
+        (ext_vault / "mounted-note.md").write_text("# Mounted Note\nExternal knowledge.\n", encoding="utf-8")
+        add_mount("doc", "extkb", ext_vault, home=self.home)
+
+        # 2. Register 3 distinct antibodies pointing to the SAME target URI
+        syn = self.tree.synapses_for_root(self.repo)
+        syn.add_antibody("doc://docs/sync-engine.md", "skill://wal-doctor", hazard="Check WAL before sync")
+        syn.add_antibody("rule://.agents/rules/sqlite-wal.md", "skill://wal-doctor", hazard="Rule guard on WAL")
+        syn.add_antibody("mcp://mailflare", "skill://wal-doctor", hazard="Mail alias guard")
+
+        # 3. Record mixed telemetry events: "/" root (must be filtered), recall + consecutive duplicate activates
+        now = time.time()
+        syn.record_telemetry_event(
+            kind="recall",
+            session_id="antigravity:s1",
+            uri="doc://docs/sync-engine.md",
+            root="/",
+            payload={
+                "summary": "Recalled sync doc",
+                "recalled": ["rule://.agents/rules/sqlite-wal.md"],
+                "antibodies": ["skill://wal-doctor"],
+            },
+            now=now - 30.0,
+        )
+        syn.record_telemetry_event(
+            kind="activate",
+            session_id="antigravity:s1",
+            uri="rule://.agents/rules/sqlite-wal.md",
+            root=str(self.repo),
+            payload={"summary": "WAL rule"},
+            now=now - 20.0,
+        )
+        syn.record_telemetry_event(
+            kind="activate",
+            session_id="antigravity:s1",
+            uri="rule://.agents/rules/sqlite-wal.md",
+            root=str(self.repo),
+            payload={"summary": "WAL rule"},
+            now=now - 10.0,
+        )
+
+        snap = self._get_json("/api/snapshot")
+        cols = snap["knowledge_map"]["columns"]
+
+        # Verify scope & repo_local semantics
+        mount_doc = next((d for d in cols["docs"] if d["uri"] == "doc://mount/extkb/mounted-note.md"), None)
+        self.assertIsNotNone(mount_doc)
+        self.assertEqual(mount_doc["scope"], "mount")
+        self.assertFalse(mount_doc["repo_local"])
+
+        repo_doc = next((d for d in cols["docs"] if d["uri"] == "doc://docs/sync-engine.md"), None)
+        self.assertIsNotNone(repo_doc)
+        self.assertEqual(repo_doc["scope"], "repo")
+        self.assertTrue(repo_doc["repo_local"])
+
+        global_rule = next((r for r in cols["rules"] if r["uri"] == "rule://global/GEMINI.md"), None)
+        self.assertIsNotNone(global_rule)
+        self.assertEqual(global_rule["scope"], "global")
+        self.assertFalse(global_rule["repo_local"])
+
+        # Verify all 3 persisted antibodies pointing to same target are preserved without collapsing
+        ab_list = snap["distill"]["antibodies"]
+        self.assertEqual(len(ab_list), 3)
+        self.assertEqual(len(snap["knowledge_map"]["antibodies"]), 3)
+        self.assertEqual(
+            {(a["source_uri"], a["target_uri"]) for a in ab_list},
+            {
+                ("doc://docs/sync-engine.md", "skill://wal-doctor"),
+                ("rule://.agents/rules/sqlite-wal.md", "skill://wal-doctor"),
+                ("mcp://mailflare", "skill://wal-doctor"),
+            },
+        )
+        # 3 persisted antibodies + 2 uncovered retros = 5 distinct shields
+        self.assertEqual(snap["distill"]["ladder"]["shields_count"], 5)
+
+        # Verify /api/disconnect unbinds a single antibody cleanly
+        disc_res = self._post_json(
+            "/api/disconnect",
+            {
+                "source_uri": "mcp://mailflare",
+                "target_uri": "skill://wal-doctor",
+                "kind": "antibody",
+            },
+        )
+        self.assertEqual(disc_res["status"], "ok")
+        self.assertGreaterEqual(disc_res["removed"], 1)
+        snap_after = self._get_json("/api/snapshot")
+        self.assertEqual(len(snap_after["distill"]["antibodies"]), 2)
+
+        # Verify /api/workspaces filters out "/"
+        ws = self._get_json("/api/workspaces")
+        self.assertTrue(all(w["root"] != "/" for w in ws["workspaces"]))
+
+        # Verify live_flow includes both recall and activate, collapsing consecutive duplicates
+        recent = snap["live_flow"]["recent"]
+        self.assertEqual(len(recent), 2)
+        self.assertEqual(recent[0]["event_kind"], "activate")
+        self.assertEqual(recent[0]["repeat_count"], 2)
+        self.assertEqual(recent[1]["event_kind"], "recall")
+        self.assertEqual(recent[1]["repeat_count"], 1)
 
 
 if __name__ == "__main__":
