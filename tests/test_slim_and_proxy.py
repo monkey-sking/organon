@@ -271,6 +271,71 @@ class SlimAndProxyTestCase(unittest.TestCase):
             else:
                 os.environ["ORGANON_DB"] = old_env
 
+    def test_orgn_slim_seeds_magpie_library_without_shadowing_and_redacts_header_args(self) -> None:
+        magpie_lib = self.home / ".config" / "magpie" / "library.json"
+        magpie_lib.parent.mkdir(parents=True)
+        magpie_lib.write_text(
+            json.dumps(
+                {
+                    "mcp": [
+                        {
+                            "name": "mailflare",
+                            "url": "https://mail.example.com/mcp",
+                            "headers": {"Authorization": "Bearer test-secret-val"},
+                            "agents": ["agy", "claude"],
+                        },
+                        {
+                            "name": "organon",
+                            "command": "organon",
+                            "args": ["serve"],
+                        },
+                        {
+                            "name": "mcp-meta",
+                            "command": "mcp-meta",
+                            "args": [],
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        host_json = self.home / ".claude.json"
+        host_json.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "stitch": {
+                            "command": "npx",
+                            "args": ["-y", "mcp-remote", "https://stitch.example.com/mcp", "--header", "X-Goog-Api-Key: fake-key-123"],
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        applied = apply_slim(root=self.root, home=self.home)
+        self.assertEqual(applied["status"], "applied")
+
+        srv_path = self.home / ".config" / "mcp-meta" / "servers.json"
+        pool = json.loads(srv_path.read_text(encoding="utf-8"))["servers"]
+        self.assertIn("mailflare", pool)
+        self.assertIn("stitch", pool)
+        self.assertNotIn("organon", pool)
+        self.assertNotIn("mcp-meta", pool)
+        self.assertNotIn("agents", pool["mailflare"])
+
+        import stat
+
+        mode = stat.S_IMODE(srv_path.stat().st_mode)
+        self.assertEqual(mode, 0o600)
+
+        fresh_tree = OrganonTree(db_path=self.db_path, home=self.home)
+        _, stitch_body, _ = fresh_tree.activate("mcp://stitch", root=self.root, record_hebbian=False)
+        self.assertNotIn("fake-key-123", stitch_body)
+        self.assertIn("X-Goog-Api-Key: ***REDACTED***", stitch_body)
+
 
 if __name__ == "__main__":
     unittest.main()

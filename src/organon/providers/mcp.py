@@ -15,7 +15,7 @@ SECRET_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 INLINE_SECRET_ARG_RE = re.compile(
-    r"((?:--?[a-z0-9_-]*(?:key|token|secret|password|auth)[a-z0-9_-]*=)|(?:Bearer\s+))(\S+)",
+    r"((?:--?[a-z0-9_-]*(?:key|token|secret|password|auth)[a-z0-9_-]*=)|(?:[a-z0-9_-]*(?:key|token|secret|password|authorization)[a-z0-9_-]*:\s*)|(?:Bearer\s+))(\S+)",
     re.IGNORECASE,
 )
 MAX_HOST_CONFIG_BYTES = 4 * 1024 * 1024
@@ -109,6 +109,8 @@ class McpProvider:
             self._load_dict_config(servers, root / ".mcp.json", "repo:.mcp.json")
             self._load_dict_config(servers, root / ".cursor" / "mcp.json", "repo:.cursor")
 
+        self._load_dict_config(servers, h / ".config" / "mcp-meta" / "servers.json", "mcp-meta", skip_self_wrappers=True)
+
         magpie_lib = h / ".config" / "magpie" / "library.json"
         if magpie_lib.is_file():
             try:
@@ -118,8 +120,6 @@ class McpProvider:
                         self._register(servers, str(item["name"]), item, "magpie")
             except (OSError, json.JSONDecodeError):
                 pass
-
-        self._load_dict_config(servers, h / ".config" / "mcp-meta" / "servers.json", "mcp-meta")
 
         host_configs = (
             (h / ".gemini" / "config" / "mcp_config.json", "antigravity"),

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -16,7 +17,9 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from .hosts import BLOCK_RE, MEMORY_STARTUP_RE, ORGANON_BLOCK, _apply_to_text, default_host_targets
+from .mcp_proxy.config import ConfigError as _McpConfigError, normalize_config as _normalize_mcp_config
 from .providers.docs import DocsProvider, MAX_SECTION_LINES
+from .providers.mcp import INLINE_SECRET_ARG_RE as _INLINE_SECRET_ARG_RE, SECRET_KEY_RE as _SECRET_KEY_RE
 from .providers.memory import claude_slug_matches_root
 from .providers.skill import (
     REPO_EAGER_SKILL_REL_DIRS,
@@ -525,6 +528,8 @@ def apply_slim(
     organon_bin = shutil.which("organon") or "organon"
 
     # 1. Migrate direct MCP servers into ~/.config/mcp-meta/servers.json
+    #    Seed from ~/.config/magpie/library.json first so creating servers.json never
+    #    shadows existing Magpie-managed MCP servers (excluding self-recursive wrappers).
     servers_json_path = h / ".config" / "mcp-meta" / "servers.json"
     existing_pool: Dict[str, Any] = {}
     if servers_json_path.is_file():
@@ -533,6 +538,24 @@ def apply_slim(
             if isinstance(raw_pool, dict) and isinstance(raw_pool.get("servers"), dict):
                 existing_pool = dict(raw_pool["servers"])
         except (OSError, json.JSONDecodeError):
+            pass
+
+    magpie_lib_path = h / ".config" / "magpie" / "library.json"
+    magpie_seeded = 0
+    if magpie_lib_path.is_file():
+        try:
+            raw_magpie = json.loads(magpie_lib_path.read_text(encoding="utf-8", errors="replace"))
+            norm_magpie = _normalize_mcp_config(raw_magpie).get("servers", {})
+            for srv_name, spec in norm_magpie.items():
+                if str(srv_name) in PROXY_WRAPPERS or str(srv_name) in existing_pool:
+                    continue
+                if isinstance(spec, dict):
+                    cleaned = {
+                        k: v for k, v in spec.items() if k not in ("agents", "disabled")
+                    }
+                    existing_pool[str(srv_name)] = cleaned
+                    magpie_seeded += 1
+        except (OSError, json.JSONDecodeError, _McpConfigError):
             pass
 
     pool_dirty = False
@@ -566,10 +589,16 @@ def apply_slim(
         for k, v in entries.items():
             if str(k) in PROXY_WRAPPERS or (isinstance(v, dict) and v.get("disabled")):
                 new_entries[str(k)] = v
-        new_entries["organon"] = {
-            "command": organon_bin,
-            "args": ["serve", "--with-proxy"],
-        }
+        if mcp_key == "mcp":
+            new_entries["organon"] = {
+                "type": "local",
+                "command": [organon_bin, "serve", "--with-proxy"],
+            }
+        else:
+            new_entries["organon"] = {
+                "command": organon_bin,
+                "args": ["serve", "--with-proxy"],
+            }
 
         recorder.snapshot_before_write(fp)
         updated_doc = dict(doc)
@@ -580,11 +609,15 @@ def apply_slim(
     if pool_dirty or (actions and not servers_json_path.is_file()):
         recorder.snapshot_before_write(servers_json_path)
         servers_json_path.parent.mkdir(parents=True, exist_ok=True)
-        servers_json_path.write_text(
-            json.dumps({"servers": existing_pool}, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-        actions.append(f"[mcp] Updated lazy upstream pool `{servers_json_path}` ({len(existing_pool)} server(s))")
+        pool_text = json.dumps({"servers": existing_pool}, indent=2, ensure_ascii=False) + "\n"
+        servers_json_path.write_text(pool_text, encoding="utf-8")
+        if _SECRET_KEY_RE.search(pool_text) or _INLINE_SECRET_ARG_RE.search(pool_text):
+            try:
+                os.chmod(servers_json_path, 0o600)
+            except OSError:
+                pass
+        seed_note = f", seeded {magpie_seeded} from magpie library.json" if magpie_seeded else ""
+        actions.append(f"[mcp] Updated lazy upstream pool `{servers_json_path}` ({len(existing_pool)} server(s){seed_note})")
 
     # 2. Switch MEMORY.md startup -> BOOTSTRAP.md & install Organon block on existing host rule files
     for target in default_host_targets(h):
