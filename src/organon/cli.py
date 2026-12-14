@@ -122,6 +122,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_hook.add_argument("hook_action", choices=("recall",), help="Hook action to run")
     p_hook.add_argument("--source", default="hook", help="Host/session prefix")
     p_hook.add_argument("--root", help="Optional repository root override")
+    p_hook.add_argument(
+        "--tier",
+        choices=("frontier", "standard"),
+        default=None,
+        help="Model capability tier for recall gating (frontier|standard; env ORGANON_RECALL_TIER, default: frontier)",
+    )
+    p_hook.add_argument(
+        "--min-score",
+        type=int,
+        default=None,
+        help="Optional minimum search score override for passive context recall",
+    )
 
     sub.add_parser("mcp", help="Run built-in mcp-meta proxy (serve/list/call/import)")
 
@@ -379,7 +391,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "hook":
         if args.hook_action == "recall":
-            rc, out = run_hook_recall(source=args.source, root=args.root)
+            rc, out = run_hook_recall(
+                source=args.source,
+                root=args.root,
+                tier=args.tier,
+                min_score=args.min_score,
+            )
             if out:
                 print(out)
             return rc

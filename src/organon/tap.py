@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pathlib
 import re
 import sys
@@ -287,6 +288,17 @@ def run_tap_from_stdin(
 
 _EN_WORD_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{1,}", re.IGNORECASE)
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+_MD_HTTP_LINK_RE = re.compile(r"\[([^\]\n]*)\]\(\s*(?:https?://|www\.)[^)\s]+\s*\)", re.IGNORECASE)
+_RAW_URL_RE = re.compile(r"(?:https?://[^\s<>\"'\)\]]+|\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s<>\"'\)\]]*)?)", re.IGNORECASE)
+
+VALID_RECALL_TIERS = ("frontier", "standard")
+DEFAULT_RECALL_TIER = "frontier"
+
+_GENERIC_ENTITY_STEMS = {
+    "readme", "index", "agents", "claude", "gemini", "codebuddy", "bootstrap",
+    "memory", "notes", "todo", "status", "changelog", "spec", "design",
+    "overview", "summary", "contributing", "philosophy", "license", "home",
+}
 
 _RECALL_STOPWORDS_EN = {
     "the", "and", "for", "with", "this", "that", "from", "into", "about",
@@ -298,8 +310,10 @@ _RECALL_STOPWORDS_EN = {
     "check", "look", "see", "let", "try", "help", "please", "thanks",
     "mcp", "skill", "skills", "rule", "rules", "doc", "docs", "file", "files",
     "code", "tool", "tools", "app", "apps", "test", "tests", "orgn", "ogrn",
+    "project", "projects",
     "do", "is", "in", "on", "to", "of", "at", "by", "or", "as", "if", "it",
     "be", "we", "me", "my", "you", "your", "our", "so", "no", "up", "out",
+    "http", "https", "www", "html", "htm", "utm",
 }
 
 _RECALL_STOPWORDS_CJK = {
@@ -309,8 +323,17 @@ _RECALL_STOPWORDS_CJK = {
     "处理", "问题", "报错", "里面", "那边", "有人", "发了", "就是", "还是",
     "不要", "不用", "不能", "自己", "其他", "所有", "全部", "目前", "之前",
     "之后", "好的", "可以吗", "有没有", "怎么弄", "怎么样", "还有", "但是",
-    "然后", "因为", "所以", "如果", "其实", "大概", "可能", "应该", "觉得",
-    "知道", "东西", "地方", "时候", "事情", "工作", "使用", "进行", "完成",
+    "然后", "因为", "所以", "其实", "大概", "可能", "觉得", "知道", "东西",
+    "地方", "时候", "事情", "工作", "使用", "进行", "完成",
+    "哪个", "哪些", "哪里", "哪边", "这里", "那里", "这边", "这篇", "那篇",
+    "关于", "对于", "针对", "属于", "归属", "参考", "借鉴", "启发", "如何",
+    "适合", "合适", "方案", "思路", "建议", "查看", "请问", "一点", "一些",
+    "一起", "非常", "比较", "对比", "区别", "差异", "优化", "改进", "调整",
+    "分析", "评估", "总结", "整理", "梳理", "文章", "帖子", "链接", "内容",
+    "你们", "他们", "大家", "最近", "昨天", "明天", "能不能", "有什么",
+    "想要", "希望", "准备", "打算", "虽然", "不过", "而且", "只要", "只有",
+    "除了", "包括", "以及", "之类", "项目", "几个", "几篇", "部分", "方面",
+    "情况", "整体", "具体", "主要", "重点",
 }
 
 _ANTIBODY_GENERIC_EN = _RECALL_STOPWORDS_EN | {
@@ -329,13 +352,38 @@ _ANTIBODY_GENERIC_EN = _RECALL_STOPWORDS_EN | {
 }
 
 
+def _resolve_recall_tier(tier: Optional[str] = None) -> str:
+    cand = (tier if tier is not None else os.environ.get("ORGANON_RECALL_TIER", "")).strip().lower()
+    if cand in VALID_RECALL_TIERS:
+        return cand
+    return DEFAULT_RECALL_TIER
+
+
+def _strip_urls_for_recall(prompt: str) -> str:
+    """Strip raw URL host/path/ID tokens while keeping non-URL Markdown link labels."""
+    def _keep_label(m: re.Match[str]) -> str:
+        label = m.group(1).strip()
+        if not label or _RAW_URL_RE.search(label):
+            return " "
+        return f" {label} "
+
+    cleaned = _MD_HTTP_LINK_RE.sub(_keep_label, prompt)
+    cleaned = _RAW_URL_RE.sub(" ", cleaned)
+    return cleaned
+
+
 def _extract_recall_signals(prompt: str) -> Tuple[List[str], List[str]]:
-    """Return `(en_words, cjk_terms)` stripped of high-frequency conversational stopwords."""
-    pl = prompt.lower()
+    """Return `(en_words, cjk_terms)` stripped of raw URLs, numeric IDs, and conversational stopwords."""
+    pl = _strip_urls_for_recall(prompt).lower()
     en_words: List[str] = []
     for raw in _EN_WORD_RE.findall(pl):
         tok = raw.strip("._-")
-        if len(tok) >= 3 and tok not in _RECALL_STOPWORDS_EN and tok not in en_words:
+        if len(tok) < 3:
+            continue
+        # Drop pure long numeric tokens (e.g. snowflake IDs, timestamps)
+        if tok.isdigit() and len(tok) >= 5:
+            continue
+        if tok not in _RECALL_STOPWORDS_EN and tok not in en_words:
             en_words.append(tok)
     cjk_terms: List[str] = []
     for run in _CJK_RUN_RE.findall(pl):
@@ -356,6 +404,165 @@ def _has_whole_word(text_lower: str, word: str) -> bool:
     if not word:
         return False
     return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", text_lower) is not None
+
+
+def _count_independent_signal_hits(
+    text_lower: str,
+    en_signals: List[str],
+    cjk_signals: List[str],
+) -> int:
+    """Count non-overlapping lexical signals matched in `text_lower`.
+
+    Overlapping CJK bigrams from one short phrase (e.g. '哪个' + '个项' + '项目' inside
+    '哪个项目') merge into a single contiguous span rather than inflating distinct hits.
+    """
+    en_hits = sum(1 for tok in en_signals if _has_whole_word(text_lower, tok))
+
+    spans: List[Tuple[int, int]] = []
+    for bg in cjk_signals:
+        start = text_lower.find(bg)
+        while start != -1:
+            spans.append((start, start + len(bg)))
+            start = text_lower.find(bg, start + 1)
+
+    if not spans:
+        return en_hits
+
+    spans.sort()
+    merged: List[Tuple[int, int]] = []
+    for s, e in spans:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+
+    cjk_hits = 0
+    for s, e in merged:
+        span_len = e - s
+        # A 2–5 char contiguous CJK span is 1 lexical unit; a 6+ char exact phrase counts as 2.
+        cjk_hits += 2 if span_len >= 6 else 1
+    return en_hits + cjk_hits
+
+
+def _extract_leaf_stem(base_uri: str) -> str:
+    body = base_uri.split("://", 1)[-1]
+    leaf_name = body.rsplit("/", 1)[-1].strip().lower()
+    for ext in (".markdown", ".md", ".mdc"):
+        if leaf_name.endswith(ext):
+            leaf_name = leaf_name[: -len(ext)]
+            break
+    return leaf_name
+
+
+def _evaluate_recall_candidate(
+    sc: int,
+    lf: Any,
+    en_signals: List[str],
+    cjk_signals: List[str],
+    *,
+    tier: str,
+    min_score: Optional[int] = None,
+) -> bool:
+    """Tier-aware confidence gate for passive recall candidates (`frontier` vs `standard`)."""
+    branch = str(getattr(lf, "branch", "") or "")
+    uri = str(getattr(lf, "uri", "") or "")
+    title = str(getattr(lf, "title", "") or "")
+    summary = str(getattr(lf, "summary", "") or "")
+
+    if branch not in ("rule", "doc", "skill", "mcp", "memory"):
+        return False
+    # Session bootstrap is already read at startup; never spam line snippets passively.
+    if uri == "memory://bootstrap" or uri.startswith("memory://bootstrap#"):
+        return False
+
+    base_uri = uri.split("#", 1)[0]
+    doc_title = title.split(" :: ", 1)[0] if " :: " in title else title
+    doc_stem = _extract_leaf_stem(base_uri)
+
+    doc_identity_l = f"{base_uri} {doc_title}".lower()
+    full_header_l = f"{uri} {title}".lower()
+    full_text_l = f"{full_header_l} {summary}".lower()
+
+    identity_hits = _count_independent_signal_hits(doc_identity_l, en_signals, cjk_signals)
+    header_hits = _count_independent_signal_hits(full_header_l, en_signals, cjk_signals)
+    total_hits = _count_independent_signal_hits(full_text_l, en_signals, cjk_signals)
+
+    exact_stem_match = False
+    strong_stem_part_match = False
+    if doc_stem and doc_stem not in _GENERIC_ENTITY_STEMS:
+        for tok in en_signals:
+            if tok == doc_stem and tok not in _ANTIBODY_GENERIC_EN and len(tok) >= 3:
+                exact_stem_match = True
+                break
+            if len(tok) >= 5 and tok not in _ANTIBODY_GENERIC_EN and _has_whole_word(doc_stem, tok):
+                strong_stem_part_match = True
+
+    is_mount = (
+        uri.startswith("doc://mount/")
+        or uri.startswith("rule://mount/")
+        or uri.startswith("memory://mount/")
+    )
+
+    if tier == "standard":
+        if is_mount:
+            floor = min_score if min_score is not None else 45
+            if sc < floor:
+                return False
+            return (
+                exact_stem_match
+                or header_hits >= 2
+                or (identity_hits >= 1 and total_hits >= 2)
+                or (strong_stem_part_match and total_hits >= 1)
+            )
+        if branch in ("rule", "doc"):
+            floor = min_score if min_score is not None else 18
+            return sc >= floor and (total_hits >= 1 or sc >= max(floor, 24))
+        if branch == "memory":
+            floor = min_score if min_score is not None else 25
+            return sc >= floor and (exact_stem_match or total_hits >= 2 or identity_hits >= 1)
+        floor = min_score if min_score is not None else 30
+        return sc >= floor and (exact_stem_match or total_hits >= 1)
+
+    # `frontier` tier (default): sniper-grade precision to avoid polluting frontier model context.
+    if is_mount:
+        floor = min_score if min_score is not None else 72
+        if exact_stem_match and sc >= (min_score if min_score is not None else 40):
+            return True
+        if sc < floor:
+            return False
+        return (
+            (header_hits >= 2 and identity_hits >= 1)
+            or header_hits >= 3
+            or (strong_stem_part_match and total_hits >= 2)
+        )
+
+    if branch in ("rule", "doc"):
+        floor = min_score if min_score is not None else 38
+        if exact_stem_match and sc >= (min_score if min_score is not None else 30):
+            return True
+        if sc < floor:
+            return False
+        return (
+            header_hits >= 2
+            or (identity_hits >= 1 and total_hits >= 2)
+            or (strong_stem_part_match and total_hits >= 2)
+        )
+
+    if branch == "memory":
+        floor = min_score if min_score is not None else 55
+        if exact_stem_match and sc >= (min_score if min_score is not None else 35):
+            return True
+        if sc < floor:
+            return False
+        return (header_hits >= 2 and identity_hits >= 1) or (identity_hits >= 1 and total_hits >= 2)
+
+    # skill:// and mcp://
+    floor = min_score if min_score is not None else 50
+    if exact_stem_match and sc >= (min_score if min_score is not None else 30):
+        return True
+    if sc < floor:
+        return False
+    return header_hits >= 2 or (identity_hits >= 1 and total_hits >= 2)
 
 
 def _match_persisted_antibodies(
@@ -448,8 +655,10 @@ def run_hook_recall(
     raw_stdin: Optional[str] = None,
     limit: int = 3,
     home: Optional[pathlib.Path] = None,
+    tier: Optional[str] = None,
+    min_score: Optional[int] = None,
 ) -> Tuple[int, str]:
-    """PreInvocation / UserPromptSubmit hook: high-precision antibody & context auto-recall."""
+    """PreInvocation / UserPromptSubmit hook: tier-gated antibody & context auto-recall."""
     is_ag_pre_invocation = False
     try:
         text = sys.stdin.read() if raw_stdin is None else raw_stdin
@@ -476,6 +685,7 @@ def run_hook_recall(
         if len(prompt) < 4:
             return 0, ("{}" if is_ag_pre_invocation else "")
 
+        effective_tier = _resolve_recall_tier(tier)
         cwd_raw = str(root or _extract_cwd(event) or "").strip()
         from .immune import scan_retro_antibodies
         from .tree import OrganonTree
@@ -490,6 +700,7 @@ def run_hook_recall(
         if is_ag_pre_invocation and _already_recalled_prompt(syn, sid, prompt_hash):
             return 0, "{}"
 
+        clean_prompt = _strip_urls_for_recall(prompt)
         en_signals, cjk_signals = _extract_recall_signals(prompt)
         all_signals = en_signals + cjk_signals
         clean_query = " ".join(all_signals).strip()
@@ -511,27 +722,21 @@ def run_hook_recall(
         if clean_query:
             hits = tree.search(clean_query, root=r, limit=max(limit, 8))
             for sc, lf in hits:
-                if lf.branch not in ("rule", "doc", "skill", "mcp"):
-                    continue
-                is_mount = lf.uri.startswith("doc://mount/") or lf.uri.startswith("rule://mount/")
-                if is_mount:
-                    # External mounts require stronger multi-signal agreement to avoid noisy diary/doc hits
-                    uri_title_l = (lf.uri + " " + lf.title).lower()
-                    distinct_hits = sum(
-                        1 for tok in en_signals if _has_whole_word(uri_title_l, tok)
-                    ) + sum(1 for tok in cjk_signals if tok in uri_title_l)
-                    if sc >= 60 and distinct_hits >= 2:
-                        strong_hits.append((sc, lf))
-                else:
-                    min_score = 18 if lf.branch in ("rule", "doc") else 35
-                    if sc >= min_score:
-                        strong_hits.append((sc, lf))
+                if _evaluate_recall_candidate(
+                    sc,
+                    lf,
+                    en_signals,
+                    cjk_signals,
+                    tier=effective_tier,
+                    min_score=min_score,
+                ):
+                    strong_hits.append((sc, lf))
                 if len(strong_hits) >= limit:
                     break
 
         persisted_abs = _match_persisted_antibodies(
             syn,
-            prompt,
+            clean_prompt,
             en_signals,
             [lf.uri for _, lf in strong_hits],
             limit=2,
@@ -560,7 +765,8 @@ def run_hook_recall(
                 root=str(r),
                 payload={
                     "title": "Auto-Recall",
-                    "summary": f"Recalled {len(recalled_uris)} leaf(s), {len(ab_targets)} antibody(ies) via {source} hook",
+                    "summary": f"Recalled {len(recalled_uris)} leaf(s), {len(ab_targets)} antibody(ies) via {source} hook [{effective_tier}]",
+                    "tier": effective_tier,
                     "prompt_hash": prompt_hash,
                     "recalled": recalled_uris,
                     "antibodies": ab_targets,
