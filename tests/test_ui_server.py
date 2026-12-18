@@ -6,8 +6,10 @@ import gzip
 import http.client
 import json
 import pathlib
+import plistlib
 import re
 import socket
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -23,7 +25,13 @@ from organon.mounts import add_mount
 from organon.roles import filter_mcp_servers_for_role
 from organon.tap import infer_uri_from_hook_event, run_hook_recall, run_tap_from_stdin
 from organon.tree import OrganonTree
-from organon.ui_server import OrganonUIHTTPServer
+from organon.ui_server import (
+    LAUNCHD_LABEL,
+    OrganonUIHTTPServer,
+    build_launchd_plist,
+    invalidate_ui_static_cache,
+    probe_running_ui,
+)
 
 
 def _seed_skill(folder: pathlib.Path, desc: str, body: str = "Skill steps.") -> pathlib.Path:
@@ -743,6 +751,98 @@ class OrganonUIServerTestCase(unittest.TestCase):
         self.assertEqual(undo_res["removed"], 2)
         snap3 = self._get_json("/api/snapshot")
         self.assertEqual(snap3["distill"]["auto_promoted"], [])
+
+    def test_health_gzip_json_frontend_debounce_and_service_plist(self) -> None:
+        health = self._get_json("/api/health")
+        self.assertTrue(health["ok"])
+        self.assertEqual(health["service"], "organon-ui")
+        self.assertGreater(health["pid"], 0)
+        self.assertGreaterEqual(health["sse_clients"], 0)
+
+        if self._tcp_mode:
+            probed = probe_running_ui(self.host, self.port)
+            self.assertIsNotNone(probed)
+            self.assertEqual(probed["pid"], health["pid"])
+
+        # Gzip JSON response on /api/snapshot
+        raw_status, raw_bytes = self._request_raw("GET", "/api/snapshot")
+        self.assertEqual(raw_status, 200)
+        gz_status, gz_bytes = self._request_raw(
+            "GET",
+            "/api/snapshot",
+            headers={"Accept-Encoding": "gzip"},
+        )
+        self.assertEqual(gz_status, 200)
+        self.assertEqual(json.loads(gzip.decompress(gz_bytes).decode("utf-8"))["meta"]["repo_name"], "demo-repo")
+        self.assertLess(len(gz_bytes), len(raw_bytes))
+
+        # Gzip HTML response + URL ?root= + SSE debounce & visibility pause tokens
+        h_status, h_gz = self._request_raw("GET", "/", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(h_status, 200)
+        html = gzip.decompress(h_gz).decode("utf-8")
+        for token in ("URLSearchParams", "scheduleSnapshotRefresh", "visibilitychange", "_snapshotInFlight"):
+            self.assertIn(token, html)
+
+        # CLI parser supports service subcommands and lifecycle flags
+        parser = build_parser()
+        s_args = parser.parse_args(["ui", "service", "install", "--port", "8765", "--root", "/tmp/demo"])
+        self.assertEqual(s_args.ui_args, ["service", "install"])
+        self.assertEqual(s_args.port, 8765)
+        self.assertEqual(s_args.root, "/tmp/demo")
+        f_args = parser.parse_args(["ui", "--no-reuse", "--strict-port", "--idle-timeout", "1800"])
+        self.assertTrue(f_args.no_reuse)
+        self.assertTrue(f_args.strict_port)
+        self.assertEqual(f_args.idle_timeout, 1800.0)
+
+        # LaunchAgent plist XML structure
+        plist_bytes = build_launchd_plist(port=8765, root=self.repo, home=self.home)
+        plist_obj = plistlib.loads(plist_bytes)
+        self.assertEqual(plist_obj["Label"], LAUNCHD_LABEL)
+        self.assertTrue(plist_obj["RunAtLoad"])
+        self.assertTrue(plist_obj["KeepAlive"])
+        self.assertEqual(plist_obj["ProcessType"], "Standard")
+        self.assertIn("--no-open", plist_obj["ProgramArguments"])
+        self.assertIn("--no-reuse", plist_obj["ProgramArguments"])
+        self.assertIn("--strict-port", plist_obj["ProgramArguments"])
+        self.assertEqual(plist_obj["StandardOutPath"], "/tmp/organon-ui.log")
+
+    def test_zero_write_fts_skip_and_atomic_tap_transaction(self) -> None:
+        syn = self.tree.synapses_for_root(self.repo)
+        known = self.tree.all_known_leaves(self.repo)
+
+        # First FTS sync writes; second sync with identical leaves performs ZERO SQLite writes
+        self.assertTrue(syn.sync_fts_leaves(known))
+        observer = sqlite3.connect(str(self.db_path), timeout=2.0)
+        try:
+            dv_before = int(observer.execute("PRAGMA data_version").fetchone()[0])
+            self.assertFalse(syn.sync_fts_leaves(known))
+            dv_after = int(observer.execute("PRAGMA data_version").fetchone()[0])
+            self.assertEqual(dv_before, dv_after)
+        finally:
+            observer.close()
+
+        # Adding a new doc invalidates both FTS digest and UI static cache
+        new_doc = self.repo / "docs" / "fresh-cache-check.md"
+        new_doc.write_text("# Fresh Cache Check\nVerifies mtime cache invalidation.\n", encoding="utf-8")
+        known_after = self.tree.all_known_leaves(self.repo)
+        self.assertTrue(syn.sync_fts_leaves(known_after))
+
+        # Static cache invalidates cleanly when file added or ?fresh=1 requested
+        invalidate_ui_static_cache(self.repo)
+        snap = self._get_json("/api/snapshot?fresh=1")
+        self.assertTrue(any("fresh-cache-check.md" in d["uri"] for d in snap["knowledge_map"]["columns"]["docs"]))
+
+        # Atomic record_activation_and_telemetry writes both tables in one transaction
+        syn.record_activation_and_telemetry(
+            "atomic-s1",
+            "doc://docs/fresh-cache-check.md",
+            root=str(self.repo),
+            payload={"title": "Fresh Cache Check"},
+        )
+        evs = syn.recent_telemetry_events(limit=5)
+        self.assertTrue(any(e["session_id"] == "atomic-s1" and e["uri"] == "doc://docs/fresh-cache-check.md" for e in evs))
+        acts = syn.activations_since(since_ts=0.0, limit=20)
+        self.assertTrue(any(a["session_id"] == "atomic-s1" and a["uri"] == "doc://docs/fresh-cache-check.md" for a in acts))
 
 
 if __name__ == "__main__":

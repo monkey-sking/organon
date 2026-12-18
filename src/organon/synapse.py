@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -11,7 +12,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .models import LeafNode, SynapseEdge
 from .providers.text_utils import tokenize_query
@@ -23,6 +24,7 @@ DOC_PATH_RE = re.compile(r"(?:(?:Docs|docs)/[A-Za-z0-9_.\-/一-龥]+\.md)")
 HALF_LIFE_DAYS = 14.0
 COACTIVATION_WINDOW_SEC = 1800.0  # 30 minutes
 MAX_RECENT_WINDOW = 6
+SCHEMA_VERSION = 4
 AUTO_PROMOTE_MIN_COACTIVATIONS = 5
 AUTO_PROMOTE_MIN_SESSIONS = 3
 AUTO_PROMOTE_EXCLUDED_URIS = frozenset(
@@ -231,6 +233,13 @@ class SynapseGraph:
     def _init_schema_with_fallback(self) -> None:
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            if self.db_path.is_file() and self.db_path.stat().st_size > 0:
+                with self._connect() as conn:
+                    ver_row = conn.execute("PRAGMA user_version").fetchone()
+                    if ver_row is not None and int(ver_row[0]) >= SCHEMA_VERSION:
+                        return
+                    self._create_tables(conn)
+                    return
             with self._connect() as conn:
                 self._create_tables(conn)
         except (sqlite3.OperationalError, PermissionError, OSError):
@@ -242,8 +251,17 @@ class SynapseGraph:
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA wal_autocheckpoint=400")
         except sqlite3.OperationalError:
             pass
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS kv_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """
+        )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS synapses (
@@ -321,10 +339,20 @@ class SynapseGraph:
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON telemetry_events(ts DESC)")
+        try:
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except sqlite3.OperationalError:
+            pass
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA temp_store=MEMORY")
+        except sqlite3.OperationalError:
+            pass
         return conn
 
     def _run_write(self, fn) -> object:
@@ -430,6 +458,35 @@ class SynapseGraph:
             )
         return out
 
+    def _record_telemetry_in_conn(
+        self,
+        conn: sqlite3.Connection,
+        kind: str,
+        session_id: str,
+        uri: str,
+        root: str = "",
+        bytes_read: int = 0,
+        lines_read: int = 0,
+        payload: Optional[Dict[str, Any]] = None,
+        max_keep: int = 1000,
+        ts: Optional[float] = None,
+    ) -> None:
+        eff_ts = float(ts if ts is not None else time.time())
+        blob = json.dumps(payload or {}, ensure_ascii=False)
+        cur = conn.execute(
+            """
+            INSERT INTO telemetry_events (ts, kind, session_id, uri, root, bytes_read, lines_read, payload_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (eff_ts, kind, session_id, uri, root, int(bytes_read), int(lines_read), blob),
+        )
+        last_id = int(cur.lastrowid or 0)
+        if last_id > max_keep and (max_keep < 100 or last_id % 10 == 0):
+            conn.execute(
+                "DELETE FROM telemetry_events WHERE id <= ?",
+                (last_id - max_keep,),
+            )
+
     def record_telemetry_event(
         self,
         kind: str,
@@ -443,19 +500,19 @@ class SynapseGraph:
         now: Optional[float] = None,
     ) -> None:
         ts = float(now if now is not None else time.time())
-        blob = json.dumps(payload or {}, ensure_ascii=False)
 
         def _op(conn: sqlite3.Connection) -> None:
-            conn.execute(
-                """
-                INSERT INTO telemetry_events (ts, kind, session_id, uri, root, bytes_read, lines_read, payload_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (ts, kind, session_id, uri, root, int(bytes_read), int(lines_read), blob),
-            )
-            conn.execute(
-                "DELETE FROM telemetry_events WHERE id <= (SELECT COALESCE(MAX(id), 0) - ? FROM telemetry_events)",
-                (max_keep,),
+            self._record_telemetry_in_conn(
+                conn,
+                kind=kind,
+                session_id=session_id,
+                uri=uri,
+                root=root,
+                bytes_read=bytes_read,
+                lines_read=lines_read,
+                payload=payload,
+                max_keep=max_keep,
+                ts=ts,
             )
 
         self._run_write(_op)
@@ -883,8 +940,36 @@ class SynapseGraph:
                 parts.append(tok.lower())
         return " ".join(parts)
 
-    def sync_fts_leaves(self, leaves: Sequence[LeafNode]) -> None:
-        """Refresh the local zero-dependency SQLite FTS5 index with current leaves."""
+    @staticmethod
+    def _leaves_fts_digest(leaves: Sequence[LeafNode]) -> str:
+        h = hashlib.sha1()
+        for lf in sorted(leaves, key=lambda x: x.uri):
+            h.update(lf.uri.encode("utf-8", errors="ignore"))
+            h.update(b"\x1f")
+            h.update(lf.branch.encode("utf-8", errors="ignore"))
+            h.update(b"\x1f")
+            h.update(lf.title.encode("utf-8", errors="ignore"))
+            h.update(b"\x1f")
+            h.update(lf.summary.encode("utf-8", errors="ignore"))
+            h.update(b"\x1e")
+        return h.hexdigest()
+
+    def sync_fts_leaves(self, leaves: Sequence[LeafNode]) -> bool:
+        """Refresh the local zero-dependency SQLite FTS5 index only when leaves actually changed.
+
+        Returns True if `leaf_fts` was rewritten, False if skipped (zero disk writes).
+        """
+        digest = self._leaves_fts_digest(leaves)
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT value FROM kv_meta WHERE key = 'fts_leaves_digest'"
+                ).fetchone()
+                if row is not None and str(row["value"]) == digest:
+                    return False
+        except (sqlite3.OperationalError, OSError):
+            pass
+
         rows_data = [
             (
                 lf.uri,
@@ -896,17 +981,22 @@ class SynapseGraph:
             for lf in leaves
         ]
 
-        def _op(conn: sqlite3.Connection) -> None:
+        def _op(conn: sqlite3.Connection) -> bool:
             try:
                 conn.execute("DELETE FROM leaf_fts")
                 conn.executemany(
                     "INSERT INTO leaf_fts (uri, branch, title, summary, tokens) VALUES (?, ?, ?, ?, ?)",
                     rows_data,
                 )
+                conn.execute(
+                    "INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('fts_leaves_digest', ?)",
+                    (digest,),
+                )
+                return True
             except sqlite3.OperationalError:
-                return
+                return False
 
-        self._run_write(_op)
+        return bool(self._run_write(_op))
 
     def search_fts(self, query: str, branch: Optional[str] = None, limit: int = 25) -> Dict[str, float]:
         """Run BM25 FTS5 search over indexed leaves; returns `{uri: normalized_bm25_score}`."""
@@ -1032,7 +1122,139 @@ class SynapseGraph:
                 "remaining_synapses": remaining,
             }
 
-        return self._run_write(_op)  # type: ignore[return-value]
+        stats: Dict[str, int] = self._run_write(_op)  # type: ignore[assignment]
+        self.checkpoint_wal(mode="TRUNCATE")
+        return stats
+
+    def checkpoint_wal(self, mode: str = "PASSIVE") -> Tuple[int, int, int]:
+        """Run a SQLite WAL checkpoint (`PASSIVE` or `TRUNCATE`) to keep `-wal` small on SSD."""
+        safe_mode = mode.upper() if mode.upper() in ("PASSIVE", "FULL", "RESTART", "TRUNCATE") else "PASSIVE"
+        try:
+            with self._connect() as conn:
+                row = conn.execute(f"PRAGMA wal_checkpoint({safe_mode})").fetchone()
+                if row is not None:
+                    return (int(row[0]), int(row[1]), int(row[2]))
+        except (sqlite3.OperationalError, OSError):
+            pass
+        return (0, 0, 0)
+
+    def _record_activation_in_conn(
+        self,
+        conn: sqlite3.Connection,
+        session_id: str,
+        uri: str,
+        ts: float,
+        auto_promote: bool = True,
+    ) -> List[str]:
+        cutoff = ts - COACTIVATION_WINDOW_SEC
+        sess_key = (session_id or "").strip() or "default"
+        wired: List[str] = []
+        rows = conn.execute(
+            """
+            SELECT uri, MAX(fired_ts) AS last_ts
+            FROM activations
+            WHERE session_id = ? AND fired_ts >= ? AND uri != ?
+            GROUP BY uri
+            ORDER BY last_ts DESC
+            LIMIT ?
+            """,
+            (session_id, cutoff, uri, MAX_RECENT_WINDOW),
+        ).fetchall()
+
+        for r in rows:
+            prev_uri = str(r["uri"])
+            ua, ub = _canonical_pair(prev_uri, uri)
+
+            # Respect explicit manual unbind: do not silently resurrect an invalidated explicit edge
+            unbound_explicit = conn.execute(
+                """
+                SELECT 1 FROM synapses
+                WHERE ((source_uri = ? AND target_uri = ?) OR (source_uri = ? AND target_uri = ?))
+                  AND kind = 'explicit' AND COALESCE(invalid_at, 0) > 0
+                LIMIT 1
+                """,
+                (ua, ub, ub, ua),
+            ).fetchone()
+            if unbound_explicit:
+                continue
+
+            wired.append(prev_uri)
+            conn.execute(
+                "INSERT OR IGNORE INTO synapse_sessions (uri_a, uri_b, session_id, first_seen_ts) VALUES (?, ?, ?, ?)",
+                (ua, ub, sess_key, ts),
+            )
+
+            pair_is_hebbian = True
+            pair_co = 0
+            for src, dst in ((prev_uri, uri), (uri, prev_uri)):
+                existing = conn.execute(
+                    "SELECT kind, coactivations, base_weight, COALESCE(invalid_at, 0) AS invalid_at FROM synapses WHERE source_uri = ? AND target_uri = ?",
+                    (src, dst),
+                ).fetchone()
+                if existing:
+                    was_invalid = float(existing["invalid_at"] or 0.0) > 0.0
+                    co = 1 if (was_invalid and existing["kind"] == "hebbian") else (int(existing["coactivations"]) + 1)
+                    new_weight = min(2.0, 0.5 + 0.25 * co)
+                    if existing["kind"] == "explicit":
+                        new_weight = max(float(existing["base_weight"]), new_weight)
+                    kind = str(existing["kind"])
+                    if kind != "hebbian":
+                        pair_is_hebbian = False
+                    pair_co = max(pair_co, co)
+                    reason = f"co-activated {co}x in session" if kind == "hebbian" else str(existing["kind"])
+                    conn.execute(
+                        """
+                        UPDATE synapses
+                        SET coactivations = ?, base_weight = ?, last_fired_ts = ?,
+                            reason = CASE WHEN kind = 'hebbian' THEN ? ELSE reason END,
+                            invalid_at = 0, invalid_reason = ''
+                        WHERE source_uri = ? AND target_uri = ?
+                        """,
+                        (co, new_weight, ts, reason, src, dst),
+                    )
+                else:
+                    co = 1
+                    pair_co = max(pair_co, co)
+                    new_weight = min(2.0, 0.5 + 0.25 * co)
+                    conn.execute(
+                        """
+                        INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason)
+                        VALUES (?, ?, 'hebbian', ?, ?, ?, ?)
+                        """,
+                        (src, dst, new_weight, co, ts, "co-activated 1x in session"),
+                    )
+
+            if (
+                auto_promote
+                and pair_is_hebbian
+                and pair_co >= AUTO_PROMOTE_MIN_COACTIVATIONS
+                and not is_auto_promote_excluded(ua)
+                and not is_auto_promote_excluded(ub)
+            ):
+                sess_cnt = self._pair_distinct_sessions(conn, ua, ub)
+                if sess_cnt >= AUTO_PROMOTE_MIN_SESSIONS:
+                    promo_reason = f"auto-promoted ({pair_co}x across {sess_cnt} sessions)"
+                    for src, dst in ((ua, ub), (ub, ua)):
+                        conn.execute(
+                            """
+                            UPDATE synapses
+                            SET kind = 'explicit',
+                                base_weight = MAX(base_weight, 1.0),
+                                last_fired_ts = ?,
+                                reason = ?,
+                                auto_promoted_at = ?,
+                                invalid_at = 0,
+                                invalid_reason = ''
+                            WHERE source_uri = ? AND target_uri = ? AND kind = 'hebbian'
+                            """,
+                            (ts, promo_reason, ts, src, dst),
+                        )
+
+        conn.execute(
+            "INSERT INTO activations (session_id, uri, fired_ts) VALUES (?, ?, ?)",
+            (session_id, uri, ts),
+        )
+        return wired
 
     def record_activation(
         self,
@@ -1043,115 +1265,42 @@ class SynapseGraph:
     ) -> List[str]:
         """Record leaf activation, strengthen bidirectional Hebbian synapses, and auto-promote durable cross-session pairs."""
         ts = float(now if now is not None else time.time())
-        cutoff = ts - COACTIVATION_WINDOW_SEC
-        sess_key = (session_id or "").strip() or "default"
 
         def _op(conn: sqlite3.Connection) -> List[str]:
-            wired: List[str] = []
-            rows = conn.execute(
-                """
-                SELECT uri, MAX(fired_ts) AS last_ts
-                FROM activations
-                WHERE session_id = ? AND fired_ts >= ? AND uri != ?
-                GROUP BY uri
-                ORDER BY last_ts DESC
-                LIMIT ?
-                """,
-                (session_id, cutoff, uri, MAX_RECENT_WINDOW),
-            ).fetchall()
+            return self._record_activation_in_conn(conn, session_id, uri, ts=ts, auto_promote=auto_promote)
 
-            for r in rows:
-                prev_uri = str(r["uri"])
-                ua, ub = _canonical_pair(prev_uri, uri)
+        return self._run_write(_op)  # type: ignore[return-value]
 
-                # Respect explicit manual unbind: do not silently resurrect an invalidated explicit edge
-                unbound_explicit = conn.execute(
-                    """
-                    SELECT 1 FROM synapses
-                    WHERE ((source_uri = ? AND target_uri = ?) OR (source_uri = ? AND target_uri = ?))
-                      AND kind = 'explicit' AND COALESCE(invalid_at, 0) > 0
-                    LIMIT 1
-                    """,
-                    (ua, ub, ub, ua),
-                ).fetchone()
-                if unbound_explicit:
-                    continue
+    def record_activation_and_telemetry(
+        self,
+        session_id: str,
+        uri: str,
+        *,
+        kind: str = "activate",
+        root: str = "",
+        bytes_read: int = 0,
+        lines_read: int = 0,
+        payload: Optional[Dict[str, Any]] = None,
+        max_keep: int = 1000,
+        now: Optional[float] = None,
+        auto_promote: bool = True,
+    ) -> List[str]:
+        """Atomically record both Hebbian activation and telemetry in one SQLite write transaction."""
+        ts = float(now if now is not None else time.time())
 
-                wired.append(prev_uri)
-                conn.execute(
-                    "INSERT OR IGNORE INTO synapse_sessions (uri_a, uri_b, session_id, first_seen_ts) VALUES (?, ?, ?, ?)",
-                    (ua, ub, sess_key, ts),
-                )
-
-                pair_is_hebbian = True
-                pair_co = 0
-                for src, dst in ((prev_uri, uri), (uri, prev_uri)):
-                    existing = conn.execute(
-                        "SELECT kind, coactivations, base_weight, COALESCE(invalid_at, 0) AS invalid_at FROM synapses WHERE source_uri = ? AND target_uri = ?",
-                        (src, dst),
-                    ).fetchone()
-                    if existing:
-                        was_invalid = float(existing["invalid_at"] or 0.0) > 0.0
-                        co = 1 if (was_invalid and existing["kind"] == "hebbian") else (int(existing["coactivations"]) + 1)
-                        new_weight = min(2.0, 0.5 + 0.25 * co)
-                        if existing["kind"] == "explicit":
-                            new_weight = max(float(existing["base_weight"]), new_weight)
-                        kind = str(existing["kind"])
-                        if kind != "hebbian":
-                            pair_is_hebbian = False
-                        pair_co = max(pair_co, co)
-                        reason = f"co-activated {co}x in session" if kind == "hebbian" else str(existing["kind"])
-                        conn.execute(
-                            """
-                            UPDATE synapses
-                            SET coactivations = ?, base_weight = ?, last_fired_ts = ?,
-                                reason = CASE WHEN kind = 'hebbian' THEN ? ELSE reason END,
-                                invalid_at = 0, invalid_reason = ''
-                            WHERE source_uri = ? AND target_uri = ?
-                            """,
-                            (co, new_weight, ts, reason, src, dst),
-                        )
-                    else:
-                        co = 1
-                        pair_co = max(pair_co, co)
-                        new_weight = min(2.0, 0.5 + 0.25 * co)
-                        conn.execute(
-                            """
-                            INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason)
-                            VALUES (?, ?, 'hebbian', ?, ?, ?, ?)
-                            """,
-                            (src, dst, new_weight, co, ts, "co-activated 1x in session"),
-                        )
-
-                if (
-                    auto_promote
-                    and pair_is_hebbian
-                    and pair_co >= AUTO_PROMOTE_MIN_COACTIVATIONS
-                    and not is_auto_promote_excluded(ua)
-                    and not is_auto_promote_excluded(ub)
-                ):
-                    sess_cnt = self._pair_distinct_sessions(conn, ua, ub)
-                    if sess_cnt >= AUTO_PROMOTE_MIN_SESSIONS:
-                        promo_reason = f"auto-promoted ({pair_co}x across {sess_cnt} sessions)"
-                        for src, dst in ((ua, ub), (ub, ua)):
-                            conn.execute(
-                                """
-                                UPDATE synapses
-                                SET kind = 'explicit',
-                                    base_weight = MAX(base_weight, 1.0),
-                                    last_fired_ts = ?,
-                                    reason = ?,
-                                    auto_promoted_at = ?,
-                                    invalid_at = 0,
-                                    invalid_reason = ''
-                                WHERE source_uri = ? AND target_uri = ? AND kind = 'hebbian'
-                                """,
-                                (ts, promo_reason, ts, src, dst),
-                            )
-
-            conn.execute(
-                "INSERT INTO activations (session_id, uri, fired_ts) VALUES (?, ?, ?)",
-                (session_id, uri, ts),
+        def _op(conn: sqlite3.Connection) -> List[str]:
+            wired = self._record_activation_in_conn(conn, session_id, uri, ts=ts, auto_promote=auto_promote)
+            self._record_telemetry_in_conn(
+                conn,
+                kind=kind,
+                session_id=session_id,
+                uri=uri,
+                root=root,
+                bytes_read=bytes_read,
+                lines_read=lines_read,
+                payload=payload,
+                max_keep=max_keep,
+                ts=ts,
             )
             return wired
 

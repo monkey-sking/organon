@@ -266,11 +266,10 @@ def run_tap_from_stdin(
             return 0
         uri, title, root_str = inferred
         syn = SynapseGraph(db_path=db_path)
-        syn.record_activation(sid, uri)
-        syn.record_telemetry_event(
+        syn.record_activation_and_telemetry(
+            sid,
+            uri,
             kind="activate",
-            session_id=sid,
-            uri=uri,
             root=root_str,
             bytes_read=0,
             lines_read=0,

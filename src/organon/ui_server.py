@@ -7,25 +7,34 @@ strictly on 127.0.0.1 and streams live SQLite WAL changes over Server-Sent Event
 from __future__ import annotations
 
 import gzip
+import http.client
 import json
+import os
 import pathlib
+import plistlib
 import queue
+import shutil
+import signal
 import socket
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
 import webbrowser
+from collections import OrderedDict
+from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import __version__
-from .amh_bridge import amh_record
-from .distill import analyze_distillation
+from .amh_bridge import amh_bridge_status, amh_list_corrections, amh_record
 from .immune import GUARD_RE, _extract_retro_summary, iter_retro_candidates
 from .models import LeafNode
-from .roles import AutonomyPolicy, _auto_detect_reflex_gates, load_roles
+from .mounts import load_mounts
+from .roles import AutonomyPolicy, RoleProfile, _auto_detect_reflex_gates, load_roles
 from .synapse import (
     AUTO_PROMOTE_MIN_COACTIVATIONS,
     AUTO_PROMOTE_MIN_SESSIONS,
@@ -35,6 +44,301 @@ from .synapse import (
 from .tree import OrganonTree
 
 EDGE_PRIORITY = {"antibody": 4, "explicit": 3, "hebbian": 2, "innate": 1}
+STATIC_CACHE_TTL_SEC = 45.0
+STATIC_CACHE_MAX_ROOTS = 8
+LAUNCHD_LABEL = "com.organon.ui"
+DEFAULT_UI_LOG_PATH = pathlib.Path("/tmp/organon-ui.log")
+
+
+@dataclass
+class _StaticRootSnapshot:
+    built_at: float
+    fs_sig: Tuple[Any, ...]
+    leaves: List[LeafNode]
+    by_uri: Dict[str, LeafNode]
+    branches: Dict[str, int]
+    mounts_count: int
+    total_vault_bytes: int
+    retro_map: Dict[str, Dict[str, Any]]
+    guarded_retros: List[Dict[str, str]]
+    unguarded_retros: List[Dict[str, str]]
+    innate_edges: List[Dict[str, Any]]
+    leaf_mtimes: Dict[str, float]
+    leaf_scopes: Dict[str, Tuple[str, bool]]
+    roles: Dict[str, RoleProfile]
+    reflex_gates: List[str]
+    amh_corrections: List[Dict[str, str]]
+    amh_bridge: Dict[str, Any]
+
+
+_STATIC_CACHE_LOCK = threading.Lock()
+_STATIC_CACHE: "OrderedDict[Tuple[str, str, str, bool], _StaticRootSnapshot]" = OrderedDict()
+_STATIC_KEY_LOCKS: Dict[Tuple[str, str, str, bool], threading.Lock] = {}
+
+
+def _stat_sig(p: pathlib.Path) -> Tuple[int, int]:
+    try:
+        st = p.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (0, 0)
+
+
+def _compute_root_fs_sig(tree: OrganonTree, r: pathlib.Path) -> Tuple[Any, ...]:
+    home_dir = _effective_home(tree)
+    mounts_global = tree.mounts_path or (home_dir / ".config" / "organon" / "mounts.json")
+    probe_paths = (
+        mounts_global,
+        r / ".agents" / "mounts.json",
+        r,
+        r / "docs",
+        r / "Docs",
+        r / ".agents" / "rules",
+        r / ".agents" / "skills",
+        home_dir / ".gemini",
+        home_dir / ".claude" / "rules",
+        home_dir / ".ai-memory" / "BOOTSTRAP.md",
+    )
+    return tuple(_stat_sig(p) for p in probe_paths)
+
+
+def _static_cache_key(tree: OrganonTree, r: pathlib.Path) -> Tuple[str, str, str, bool]:
+    home_str = str(_effective_home(tree))
+    mp_str = str(tree.mounts_path.resolve()) if tree.mounts_path else ""
+    return (str(r), home_str, mp_str, bool(tree.include_global_mounts))
+
+
+def invalidate_ui_static_cache(root: Optional[pathlib.Path] = None) -> None:
+    with _STATIC_CACHE_LOCK:
+        if root is None:
+            _STATIC_CACHE.clear()
+            return
+        r_str = str(root.resolve())
+        for k in [key for key in _STATIC_CACHE if key[0] == r_str]:
+            _STATIC_CACHE.pop(k, None)
+
+
+def _classify_leaf_scope(lf: LeafNode, r_resolved: pathlib.Path) -> Tuple[str, bool]:
+    if lf.uri.startswith(("doc://mount/", "rule://mount/", "skill://mount/", "memory://mount/")):
+        return ("mount", False)
+    if lf.uri.startswith(("rule://global/", "rule://host/")):
+        return ("global", False)
+    if lf.branch in ("doc", "rule"):
+        return ("repo", True)
+    if lf.branch in ("mcp", "memory"):
+        return ("global", True)
+    if lf.path:
+        cand = pathlib.Path(lf.path)
+        if not cand.is_absolute():
+            return ("repo", True)
+        try:
+            cand.resolve().relative_to(r_resolved)
+            return ("repo", True)
+        except (ValueError, OSError):
+            return ("global", False)
+    return ("global", False)
+
+
+def _leaf_mtime_for_root(lf: LeafNode, r: pathlib.Path) -> float:
+    if not lf.path:
+        return 0.0
+    cand = pathlib.Path(lf.path)
+    if not cand.is_absolute():
+        cand = r / lf.path
+    try:
+        return round(cand.stat().st_mtime, 2)
+    except OSError:
+        return 0.0
+
+
+def _build_static_root_data(tree: OrganonTree, r: pathlib.Path, fs_sig: Tuple[Any, ...]) -> _StaticRootSnapshot:
+    leaves: List[LeafNode] = []
+    branches: Dict[str, int] = {}
+    for br_name, prov in tree.providers.items():
+        br_leaves = prov.list_leaves(r)  # type: ignore[attr-defined]
+        branches[br_name] = len(br_leaves)
+        leaves.extend(br_leaves)
+    by_uri: Dict[str, LeafNode] = {lf.uri: lf for lf in leaves}
+    mounts = load_mounts(
+        root=r,
+        home=tree.home,
+        mounts_path=tree.mounts_path,
+        include_global=tree.include_global_mounts,
+    )
+    total_vault_bytes = _estimate_total_vault_bytes(tree, r, leaves)
+
+    retro_candidates = iter_retro_candidates(
+        r,
+        home=tree.home,
+        mounts_path=tree.mounts_path,
+        include_global_mounts=tree.include_global_mounts,
+    )
+    retro_map: Dict[str, Dict[str, Any]] = {}
+    guarded_retros: List[Dict[str, str]] = []
+    unguarded_retros: List[Dict[str, str]] = []
+    for doc_uri, fp, txt in retro_candidates:
+        title, guards, hazard = _extract_retro_summary(txt, fp.stem)
+        try:
+            r_mtime = round(fp.stat().st_mtime, 2)
+        except OSError:
+            r_mtime = 0.0
+        retro_map[doc_uri] = {
+            "uri": doc_uri,
+            "short_name": _short_uri_label(doc_uri),
+            "title": title,
+            "hazard": hazard or title,
+            "guards": guards,
+            "mtime": r_mtime,
+        }
+        entry = {
+            "uri": doc_uri,
+            "title": title,
+            "hazard": hazard,
+            "guards": ", ".join(guards),
+        }
+        if GUARD_RE.findall(txt):
+            guarded_retros.append(entry)
+        else:
+            unguarded_retros.append(entry)
+
+    innate_pair_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    def _add_innate(s_u: str, t_u: str, kind: str, weight: float, reason: str) -> None:
+        s_base = s_u.split("#", 1)[0] if s_u not in by_uri and s_u.split("#", 1)[0] in by_uri else s_u
+        t_base = t_u.split("#", 1)[0] if t_u not in by_uri and t_u.split("#", 1)[0] in by_uri else t_u
+        if s_base == t_base:
+            return
+        pair = (s_base, t_base) if s_base <= t_base else (t_base, s_base)
+        prio = EDGE_PRIORITY.get(kind, 1)
+        prev = innate_pair_map.get(pair)
+        if prev is None or prio > EDGE_PRIORITY.get(prev["kind"], 0) or (prio == EDGE_PRIORITY.get(prev["kind"], 0) and weight > prev["weight"]):
+            innate_pair_map[pair] = {
+                "source": s_base,
+                "target": t_base,
+                "kind": kind,
+                "weight": round(weight, 3),
+                "reason": reason[:140],
+            }
+
+    doc_prov = tree.providers.get("doc")
+    sampled = 0
+    if doc_prov is not None and hasattr(doc_prov, "_iter_entries"):
+        for rel_key, fp in doc_prov._iter_entries(r):  # type: ignore[attr-defined]
+            if sampled >= 180:
+                break
+            sampled += 1
+            src_uri = f"doc://{rel_key}"
+            try:
+                content = fp.read_text(encoding="utf-8", errors="replace")[:3500]
+            except OSError:
+                continue
+            for ie in extract_innate_synapses(src_uri, content, leaves):
+                _add_innate(src_uri, ie.target_uri, "innate", ie.weight, ie.reason)
+            for ab in retro_candidates[:40]:
+                ab_uri, _, ab_txt = ab
+                if ab_uri != src_uri and fp.name.lower() in ab_txt.lower():
+                    _add_innate(src_uri, ab_uri, "antibody", 1.35, f"🛡️ {retro_map[ab_uri]['hazard']}")
+
+    rule_prov = tree.providers.get("rule")
+    if rule_prov is not None and hasattr(rule_prov, "_collect"):
+        for _, (rnode, fp) in list(rule_prov._collect(r).items())[:60]:  # type: ignore[attr-defined]
+            try:
+                content = fp.read_text(encoding="utf-8", errors="replace")[:3500]
+            except OSError:
+                continue
+            for ie in extract_innate_synapses(rnode.uri, content, leaves):
+                _add_innate(rnode.uri, ie.target_uri, "innate", ie.weight, ie.reason)
+
+    skill_sampled = 0
+    for lf in leaves:
+        if lf.branch != "skill" or not lf.path or skill_sampled >= 60:
+            continue
+        sp = pathlib.Path(lf.path)
+        if not sp.is_absolute():
+            sp = r / lf.path
+        if not sp.is_file():
+            continue
+        skill_sampled += 1
+        try:
+            content = sp.read_text(encoding="utf-8", errors="replace")[:2500]
+        except OSError:
+            continue
+        for ie in extract_innate_synapses(lf.uri, content, leaves):
+            _add_innate(lf.uri, ie.target_uri, "innate", ie.weight, ie.reason)
+
+    r_resolved = r.resolve()
+    leaf_mtimes = {lf.uri: _leaf_mtime_for_root(lf, r) for lf in leaves}
+    leaf_scopes = {lf.uri: _classify_leaf_scope(lf, r_resolved) for lf in leaves}
+    roles = load_roles(r)
+    reflex_gates = _auto_detect_reflex_gates(r, "verifier")
+    amh_corr = list(amh_list_corrections(limit=30, home=tree.home)["items"])
+    amh_bridge = amh_bridge_status(home=tree.home)
+
+    return _StaticRootSnapshot(
+        built_at=time.monotonic(),
+        fs_sig=fs_sig,
+        leaves=leaves,
+        by_uri=by_uri,
+        branches=branches,
+        mounts_count=len(mounts),
+        total_vault_bytes=total_vault_bytes,
+        retro_map=retro_map,
+        guarded_retros=guarded_retros,
+        unguarded_retros=unguarded_retros,
+        innate_edges=list(innate_pair_map.values()),
+        leaf_mtimes=leaf_mtimes,
+        leaf_scopes=leaf_scopes,
+        roles=roles,
+        reflex_gates=reflex_gates,
+        amh_corrections=amh_corr,
+        amh_bridge=amh_bridge,
+    )
+
+
+def _get_static_root_data(
+    tree: OrganonTree,
+    r: pathlib.Path,
+    *,
+    fresh: bool = False,
+    ttl_sec: float = STATIC_CACHE_TTL_SEC,
+) -> _StaticRootSnapshot:
+    key = _static_cache_key(tree, r)
+    fs_sig = _compute_root_fs_sig(tree, r)
+    now_mono = time.monotonic()
+
+    with _STATIC_CACHE_LOCK:
+        cached = _STATIC_CACHE.get(key)
+        if (
+            not fresh
+            and cached is not None
+            and cached.fs_sig == fs_sig
+            and (now_mono - cached.built_at) <= ttl_sec
+        ):
+            _STATIC_CACHE.move_to_end(key)
+            return cached
+        key_lock = _STATIC_KEY_LOCKS.setdefault(key, threading.Lock())
+
+    # Single-flight build per root: concurrent SSE/snapshot bursts share one filesystem scan
+    with key_lock:
+        now_mono = time.monotonic()
+        with _STATIC_CACHE_LOCK:
+            cached = _STATIC_CACHE.get(key)
+            if (
+                not fresh
+                and cached is not None
+                and cached.fs_sig == fs_sig
+                and (now_mono - cached.built_at) <= ttl_sec
+            ):
+                _STATIC_CACHE.move_to_end(key)
+                return cached
+        built = _build_static_root_data(tree, r, fs_sig)
+        with _STATIC_CACHE_LOCK:
+            _STATIC_CACHE[key] = built
+            _STATIC_CACHE.move_to_end(key)
+            while len(_STATIC_CACHE) > STATIC_CACHE_MAX_ROOTS:
+                evicted_key, _ = _STATIC_CACHE.popitem(last=False)
+                _STATIC_KEY_LOCKS.pop(evicted_key, None)
+        return built
 
 
 def _short_uri_label(uri: str) -> str:
@@ -116,8 +420,10 @@ def build_flow_for_uri(
     by_uri: Dict[str, LeafNode],
     mode: str = "inspect",
     event_row: Optional[Dict[str, Any]] = None,
+    reflex_gates: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    reflex_gates = _auto_detect_reflex_gates(root, "verifier")
+    if reflex_gates is None:
+        reflex_gates = _auto_detect_reflex_gates(root, "verifier")
 
     ev_kind = "inspect"
     src_root_str = str(root)
@@ -454,37 +760,18 @@ def list_known_workspaces(tree: OrganonTree, default_root: pathlib.Path) -> List
 def build_ui_snapshot(
     tree: OrganonTree,
     root: Optional[str | pathlib.Path] = None,
+    *,
+    fresh: bool = False,
 ) -> Dict[str, Any]:
     r = tree.resolve_root(root)
     syn = tree.synapses_for_root(r)
-    ov = tree.overview(r)
-    leaves = tree.all_known_leaves(r)
-    by_uri: Dict[str, LeafNode] = {lf.uri: lf for lf in leaves}
-    total_vault_bytes = _estimate_total_vault_bytes(tree, r, leaves)
+    static = _get_static_root_data(tree, r, fresh=fresh)
+    leaves = static.leaves
+    by_uri = static.by_uri
+    total_vault_bytes = static.total_vault_bytes
+    retro_map = static.retro_map
 
-    retro_candidates = iter_retro_candidates(
-        r,
-        home=tree.home,
-        mounts_path=tree.mounts_path,
-        include_global_mounts=tree.include_global_mounts,
-    )
-    retro_map: Dict[str, Dict[str, Any]] = {}
-    for doc_uri, fp, txt in retro_candidates:
-        title, guards, hazard = _extract_retro_summary(txt, fp.stem)
-        try:
-            r_mtime = round(fp.stat().st_mtime, 2)
-        except OSError:
-            r_mtime = 0.0
-        retro_map[doc_uri] = {
-            "uri": doc_uri,
-            "short_name": _short_uri_label(doc_uri),
-            "title": title,
-            "hazard": hazard or title,
-            "guards": guards,
-            "mtime": r_mtime,
-        }
-
-    # Combine persisted synapses + sampled innate structural links for rich Star Graph wiring
+    # Combine cached innate structural links + fresh persisted synapses from SQLite
     pair_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
     def _merge_edge(
@@ -518,6 +805,19 @@ def build_ui_snapshot(
                 "days_left": days_left,
                 "reason": reason[:140],
             }
+
+    for ie in static.innate_edges:
+        pair_map[(ie["source"], ie["target"])] = {
+            "source": ie["source"],
+            "target": ie["target"],
+            "kind": ie["kind"],
+            "weight": ie["weight"],
+            "coactivations": 0,
+            "distinct_sessions": 0,
+            "auto_promoted": False,
+            "days_left": None,
+            "reason": ie["reason"],
+        }
 
     stored_edges = syn.all_stored_edges()
     active_antibodies: List[Dict[str, Any]] = []
@@ -553,53 +853,6 @@ def build_ui_snapshot(
             distinct_sessions=int(row.get("distinct_sessions") or 0),
             auto_promoted=bool(row.get("auto_promoted")),
         )
-
-    # Extract lightweight innate links across docs, rules, and skills for constellation clustering
-    doc_prov = tree.providers.get("doc")
-    sampled = 0
-    if doc_prov is not None and hasattr(doc_prov, "_iter_entries"):
-        for rel_key, fp in doc_prov._iter_entries(r):  # type: ignore[attr-defined]
-            if sampled >= 180:
-                break
-            sampled += 1
-            src_uri = f"doc://{rel_key}"
-            try:
-                content = fp.read_text(encoding="utf-8", errors="replace")[:3500]
-            except OSError:
-                continue
-            for ie in extract_innate_synapses(src_uri, content, leaves):
-                _merge_edge(src_uri, ie.target_uri, "innate", ie.weight, 0, None, ie.reason)
-            for ab in retro_candidates[:40]:
-                ab_uri, _, ab_txt = ab
-                if ab_uri != src_uri and fp.name.lower() in ab_txt.lower():
-                    _merge_edge(src_uri, ab_uri, "antibody", 1.35, 0, None, f"🛡️ {retro_map[ab_uri]['hazard']}")
-
-    rule_prov = tree.providers.get("rule")
-    if rule_prov is not None and hasattr(rule_prov, "_collect"):
-        for rel_key, (rnode, fp) in list(rule_prov._collect(r).items())[:60]:  # type: ignore[attr-defined]
-            try:
-                content = fp.read_text(encoding="utf-8", errors="replace")[:3500]
-            except OSError:
-                continue
-            for ie in extract_innate_synapses(rnode.uri, content, leaves):
-                _merge_edge(rnode.uri, ie.target_uri, "innate", ie.weight, 0, None, ie.reason)
-
-    skill_sampled = 0
-    for lf in leaves:
-        if lf.branch != "skill" or not lf.path or skill_sampled >= 60:
-            continue
-        sp = pathlib.Path(lf.path)
-        if not sp.is_absolute():
-            sp = r / lf.path
-        if not sp.is_file():
-            continue
-        skill_sampled += 1
-        try:
-            content = sp.read_text(encoding="utf-8", errors="replace")[:2500]
-        except OSError:
-            continue
-        for ie in extract_innate_synapses(lf.uri, content, leaves):
-            _merge_edge(lf.uri, ie.target_uri, "innate", ie.weight, 0, None, ie.reason)
 
     edges_list = list(pair_map.values())
 
@@ -638,39 +891,9 @@ def build_ui_snapshot(
                 return "fading", min_d
         return "active", (min(h_days) if h_days else None)
 
-    def _leaf_mtime(lf: LeafNode) -> float:
-        if not lf.path:
-            return 0.0
-        cand = pathlib.Path(lf.path)
-        if not cand.is_absolute():
-            cand = r / lf.path
-        try:
-            return round(cand.stat().st_mtime, 2)
-        except OSError:
-            return 0.0
-
-    def _classify_scope(lf: LeafNode) -> Tuple[str, bool]:
-        if lf.uri.startswith(("doc://mount/", "rule://mount/", "skill://mount/", "memory://mount/")):
-            return ("mount", False)
-        if lf.uri.startswith(("rule://global/", "rule://host/")):
-            return ("global", False)
-        if lf.branch in ("doc", "rule"):
-            return ("repo", True)
-        if lf.branch in ("mcp", "memory"):
-            return ("global", True)
-        if lf.path:
-            cand = pathlib.Path(lf.path)
-            if not cand.is_absolute():
-                return ("repo", True)
-            try:
-                cand.resolve().relative_to(r.resolve())
-                return ("repo", True)
-            except (ValueError, OSError):
-                return ("global", False)
-        return ("global", False)
-
+    recent_telem_80 = syn.recent_telemetry_events(limit=80)
     recent_act_uris: Set[str] = set()
-    for ev in syn.recent_telemetry_events(limit=80):
+    for ev in recent_telem_80:
         u = str(ev.get("uri") or "").split("#", 1)[0]
         if u:
             recent_act_uris.add(u)
@@ -714,7 +937,7 @@ def build_ui_snapshot(
             else "skills" if lf.branch == "skill"
             else "mem_mcp"
         )
-        scope, repo_local = _classify_scope(lf)
+        scope, repo_local = static.leaf_scopes.get(lf.uri, ("global", False))
         columns[col_key].append(
             {
                 "uri": lf.uri,
@@ -727,7 +950,7 @@ def build_ui_snapshot(
                 "degree": degree_by_uri.get(lf.uri, 0),
                 "coactivations": max_co_by_uri.get(lf.uri, 0),
                 "guards": [],
-                "mtime": _leaf_mtime(lf),
+                "mtime": static.leaf_mtimes.get(lf.uri, 0.0),
                 "scope": scope,
                 "repo_local": repo_local,
                 "recently_active": lf.uri in recent_act_uris,
@@ -772,7 +995,7 @@ def build_ui_snapshot(
     }
 
     # Build Live Flow from recent telemetry events (activate + recall + checkpoint), collapsing consecutive duplicates
-    recent_rows = syn.recent_telemetry_events(limit=40)
+    recent_rows = recent_telem_80[:40]
     live_events: List[Dict[str, Any]] = []
     for ev in recent_rows:
         ev_kind = str(ev.get("kind") or "")
@@ -797,6 +1020,7 @@ def build_ui_snapshot(
             by_uri,
             mode="live",
             event_row=ev,
+            reflex_gates=static.reflex_gates,
         )
         if flow_obj is not None:
             live_events.append(flow_obj)
@@ -815,13 +1039,13 @@ def build_ui_snapshot(
                 len(all_cards),
                 by_uri,
                 mode="preview",
+                reflex_gates=static.reflex_gates,
             )
 
-    # Build Distill & Governance view
-    dist_raw = analyze_distillation(tree, root=r)
-    guarded_retros: List[Dict[str, str]] = dist_raw["guarded_retros"]  # type: ignore[assignment]
-    unguarded_retros: List[Dict[str, str]] = dist_raw["unguarded_retros"]  # type: ignore[assignment]
-    amh_corr: List[Dict[str, str]] = dist_raw["amh_corrections"]  # type: ignore[assignment]
+    # Distill & Governance view (static retros/AMH + fresh SQLite promotions)
+    guarded_retros = static.guarded_retros
+    unguarded_retros = static.unguarded_retros
+    amh_corr = static.amh_corrections
 
     promo_edges = syn.top_hebbian_edges(min_coactivations=2, limit=6)
     if not promo_edges:
@@ -859,8 +1083,8 @@ def build_ui_snapshot(
         for ap in syn.recent_auto_promotions(limit=8)
     ]
 
-    roles = load_roles(r)
-    reflex_gates = _auto_detect_reflex_gates(r, "verifier")
+    roles = static.roles
+    reflex_gates = static.reflex_gates
     default_autonomy = AutonomyPolicy()
 
     default_selected_uri = (
@@ -881,11 +1105,11 @@ def build_ui_snapshot(
             "is_home_root": r.resolve() == _effective_home(tree),
             "total_leaves": len(all_cards),
             "total_vault_bytes": total_vault_bytes,
-            "mounts": ov["mounts"],
-            "synapse_edges": ov["synapse_edges"],
-            "probe_isolated": ov["probe_isolated"],
-            "branches": ov["branches"],
-            "amh_bridge": dist_raw.get("amh_bridge") or {},
+            "mounts": static.mounts_count,
+            "synapse_edges": len(stored_edges),
+            "probe_isolated": syn is not tree.synapses,
+            "branches": static.branches,
+            "amh_bridge": static.amh_bridge,
         },
         "live_flow": {
             "active": active_flow,
@@ -916,7 +1140,7 @@ def build_ui_snapshot(
                 "min_coactivations": AUTO_PROMOTE_MIN_COACTIVATIONS,
                 "min_sessions": AUTO_PROMOTE_MIN_SESSIONS,
             },
-            "amh_bridge": dist_raw.get("amh_bridge") or {},
+            "amh_bridge": static.amh_bridge,
             "amh_corrections": amh_corr[:15],
             "retros": {
                 "guarded_count": len(guarded_retros),
@@ -946,7 +1170,14 @@ def build_ui_snapshot(
 
 
 class _SSEBroadcaster:
-    """Polls SQLite `PRAGMA data_version` on a separate read connection every 150ms."""
+    """Polls SQLite `PRAGMA data_version` on a separate read connection every 350ms when clients are attached.
+
+    Skips table queries completely when `data_version` is unchanged and closes its connection
+    immediately when zero browser tabs are open so SQLite WAL checkpoints are never starved.
+    """
+
+    POLL_INTERVAL_SEC = 0.35
+    IDLE_WAL_CHECKPOINT_BYTES = 1024 * 1024  # 1 MiB
 
     def __init__(self, db_path: pathlib.Path) -> None:
         self.db_path = db_path
@@ -954,26 +1185,47 @@ class _SSEBroadcaster:
         self._clients: List[queue.Queue[str]] = []
         self._stop = threading.Event()
         self._seq = 0
-        self._last_sig: Optional[Tuple[int, int, int]] = self._snapshot_sig_once()
+        self._last_data_sig: Optional[Tuple[int, int]] = self._snapshot_data_sig_once()
         self._thread = threading.Thread(target=self._poll_loop, name="organon-ui-sse", daemon=True)
         self._thread.start()
 
-    def _snapshot_sig_once(self) -> Optional[Tuple[int, int, int]]:
+    def client_count(self) -> int:
+        with self._lock:
+            return len(self._clients)
+
+    def _read_data_sig(self, conn: sqlite3.Connection) -> Tuple[int, int]:
+        t_row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM telemetry_events").fetchone()
+        max_tid = int(t_row[0]) if t_row else 0
+        s_row = conn.execute("SELECT COUNT(*) FROM synapses").fetchone()
+        syn_cnt = int(s_row[0]) if s_row else 0
+        return (max_tid, syn_cnt)
+
+    def _snapshot_data_sig_once(self) -> Optional[Tuple[int, int]]:
         if not self.db_path.is_file():
             return None
         try:
             with sqlite3.connect(str(self.db_path), timeout=2.0) as conn:
-                return self._read_signature(conn)
+                return self._read_data_sig(conn)
         except sqlite3.Error:
             return None
+
+    def _maybe_passive_checkpoint_wal(self) -> None:
+        wal_path = pathlib.Path(f"{self.db_path}-wal")
+        try:
+            if not wal_path.is_file() or wal_path.stat().st_size < self.IDLE_WAL_CHECKPOINT_BYTES:
+                return
+            with sqlite3.connect(str(self.db_path), timeout=1.0) as conn:
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except (sqlite3.Error, OSError):
+            pass
 
     def subscribe(self) -> queue.Queue[str]:
         q: queue.Queue[str] = queue.Queue(maxsize=32)
         with self._lock:
             if not self._clients:
-                sig = self._snapshot_sig_once()
+                sig = self._snapshot_data_sig_once()
                 if sig is not None:
-                    self._last_sig = sig
+                    self._last_data_sig = sig
             self._clients.append(q)
         return q
 
@@ -993,38 +1245,49 @@ class _SSEBroadcaster:
             except queue.Full:
                 pass
 
-    def _read_signature(self, conn: sqlite3.Connection) -> Tuple[int, int, int]:
-        dv_row = conn.execute("PRAGMA data_version").fetchone()
-        dv = int(dv_row[0]) if dv_row else 0
-        t_row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM telemetry_events").fetchone()
-        max_tid = int(t_row[0]) if t_row else 0
-        s_row = conn.execute("SELECT COUNT(*) FROM synapses").fetchone()
-        syn_cnt = int(s_row[0]) if s_row else 0
-        conn.commit()
-        return (dv, max_tid, syn_cnt)
-
     def _poll_loop(self) -> None:
         conn: Optional[sqlite3.Connection] = None
+        conn_dv: Optional[int] = None
         try:
-            while not self._stop.wait(0.15):
+            while not self._stop.wait(self.POLL_INTERVAL_SEC):
                 with self._lock:
                     has_clients = bool(self._clients)
                 if not has_clients:
                     if conn is not None:
-                        conn.close()
+                        try:
+                            conn.close()
+                        except sqlite3.Error:
+                            pass
                         conn = None
+                        conn_dv = None
+                        self._maybe_passive_checkpoint_wal()
                     continue
                 if not self.db_path.is_file():
                     continue
                 try:
                     if conn is None:
                         conn = sqlite3.connect(str(self.db_path), timeout=2.0, check_same_thread=False)
-                    sig = self._read_signature(conn)
+                        conn.execute("PRAGMA busy_timeout=2000")
+                        dv_row = conn.execute("PRAGMA data_version").fetchone()
+                        conn_dv = int(dv_row[0]) if dv_row else 0
+                        data_sig = self._read_data_sig(conn)
+                        with self._lock:
+                            prev = self._last_data_sig
+                            self._last_data_sig = data_sig
+                        if prev is not None and data_sig != prev:
+                            self.notify_now("sqlite_change")
+                        continue
+
+                    dv_row = conn.execute("PRAGMA data_version").fetchone()
+                    dv = int(dv_row[0]) if dv_row else 0
+                    if dv == conn_dv:
+                        # Zero writes from any other connection since last poll — skip all table queries
+                        continue
+                    conn_dv = dv
+                    data_sig = self._read_data_sig(conn)
                     with self._lock:
-                        prev = self._last_sig
-                        self._last_sig = sig
-                    if prev is not None and sig != prev:
-                        self.notify_now("sqlite_change")
+                        self._last_data_sig = data_sig
+                    self.notify_now("sqlite_change")
                 except sqlite3.Error:
                     if conn is not None:
                         try:
@@ -1032,6 +1295,7 @@ class _SSEBroadcaster:
                         except sqlite3.Error:
                             pass
                         conn = None
+                        conn_dv = None
         finally:
             if conn is not None:
                 try:
@@ -1041,18 +1305,31 @@ class _SSEBroadcaster:
 
     def close(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=1.0)
+        self._thread.join(timeout=1.5)
 
 
 _STATIC_ASSETS: Dict[str, str] = {
     "three.organon.min.js": "application/javascript; charset=utf-8",
 }
 _STATIC_ASSET_CACHE: Dict[str, Tuple[float, bytes, bytes]] = {}
+_UI_HTML_CACHE: Optional[Tuple[float, bytes, bytes]] = None
+
+
+def _load_ui_html_cached() -> Tuple[bytes, bytes]:
+    global _UI_HTML_CACHE
+    asset_path = pathlib.Path(__file__).resolve().parent / "ui_assets" / "index.html"
+    mtime = asset_path.stat().st_mtime
+    if _UI_HTML_CACHE is not None and _UI_HTML_CACHE[0] == mtime:
+        return (_UI_HTML_CACHE[1], _UI_HTML_CACHE[2])
+    raw = asset_path.read_bytes()
+    gz = gzip.compress(raw, compresslevel=6)
+    _UI_HTML_CACHE = (mtime, raw, gz)
+    return (raw, gz)
 
 
 def _load_ui_html() -> bytes:
-    asset_path = pathlib.Path(__file__).resolve().parent / "ui_assets" / "index.html"
-    return asset_path.read_bytes()
+    raw, _ = _load_ui_html_cached()
+    return raw
 
 
 def _load_static_asset(name: str) -> Optional[Tuple[str, bytes, bytes]]:
@@ -1085,6 +1362,8 @@ class OrganonUIHTTPServer(ThreadingHTTPServer):
     ) -> None:
         self.tree = tree
         self.default_root = default_root
+        self.started_at = time.time()
+        self.last_activity_at = self.started_at
         self._bound_tcp = False
         syn = tree.synapses_for_root(default_root)
         self.broadcaster = _SSEBroadcaster(syn.db_path)
@@ -1128,12 +1407,18 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, payload: Dict[str, Any], status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        accept_enc = str(self.headers.get("Accept-Encoding") or "").lower()
+        use_gzip = "gzip" in accept_enc and len(body) >= 1024
+        out_bytes = gzip.compress(body, compresslevel=5) if use_gzip else body
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body)))
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(out_bytes)))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(out_bytes)
 
     def _read_json_body(self) -> Dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
@@ -1147,23 +1432,48 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self) -> None:  # noqa: N802
+        self.server.last_activity_at = time.time()
         parsed = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(parsed.query)
         root_param = qs.get("root", [None])[0]
         target_root = self.server.tree.resolve_root(root_param) if root_param else self.server.default_root
 
+        if parsed.path == "/api/health":
+            with _STATIC_CACHE_LOCK:
+                cache_entries = len(_STATIC_CACHE)
+            self._send_json(
+                {
+                    "ok": True,
+                    "service": "organon-ui",
+                    "version": __version__,
+                    "pid": os.getpid(),
+                    "port": int(getattr(self.server, "server_port", self.server.server_address[1])),
+                    "default_root": str(self.server.default_root),
+                    "uptime_sec": round(max(0.0, time.time() - self.server.started_at), 1),
+                    "sse_clients": self.server.broadcaster.client_count(),
+                    "static_cache_entries": cache_entries,
+                }
+            )
+            return
+
         if parsed.path in ("/", "/index.html"):
             try:
-                html_bytes = _load_ui_html()
+                raw_html, gz_html = _load_ui_html_cached()
             except OSError as exc:
                 self._send_json({"error": f"UI asset missing: {exc}"}, status=500)
                 return
+            accept_enc = str(self.headers.get("Accept-Encoding") or "").lower()
+            use_gzip = "gzip" in accept_enc
+            payload_bytes = gz_html if use_gzip else raw_html
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Length", str(len(html_bytes)))
+            self.send_header("Vary", "Accept-Encoding")
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(payload_bytes)))
             self.end_headers()
-            self.wfile.write(html_bytes)
+            self.wfile.write(payload_bytes)
             return
 
         if parsed.path.startswith("/assets/"):
@@ -1188,7 +1498,8 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/snapshot":
-            snap = build_ui_snapshot(self.server.tree, root=target_root)
+            fresh_flag = str(qs.get("fresh", [""])[0]).lower() in ("1", "true", "yes")
+            snap = build_ui_snapshot(self.server.tree, root=target_root, fresh=fresh_flag)
             self._send_json(snap)
             return
 
@@ -1228,9 +1539,7 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
             if not uri:
                 self._send_json({"error": "Missing uri parameter"}, status=400)
                 return
-            leaves = self.server.tree.all_known_leaves(target_root)
-            by_uri = {lf.uri: lf for lf in leaves}
-            tot_bytes = _estimate_total_vault_bytes(self.server.tree, target_root, leaves)
+            static = _get_static_root_data(self.server.tree, target_root)
             node, rendered, _ = self.server.tree.activate(uri, root=target_root, record_hebbian=False)
             if node is None:
                 self._send_json({"error": rendered}, status=404)
@@ -1239,10 +1548,11 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
                 self.server.tree,
                 uri,
                 target_root,
-                tot_bytes,
-                len(leaves),
-                by_uri,
+                static.total_vault_bytes,
+                len(static.leaves),
+                static.by_uri,
                 mode="inspect",
+                reflex_gates=static.reflex_gates,
             )
             self._send_json({"uri": node.uri, "title": node.title, "rendered": rendered, "flow": flow})
             return
@@ -1277,6 +1587,7 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
         self._send_json({"error": f"Not found: {parsed.path}"}, status=404)
 
     def do_POST(self) -> None:  # noqa: N802
+        self.server.last_activity_at = time.time()
         parsed = urllib.parse.urlparse(self.path)
         body = self._read_json_body()
         root_param = body.get("root")
@@ -1327,6 +1638,7 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
                     source="organon",
                     home=self.server.tree.home,
                 )
+                invalidate_ui_static_cache(target_root)
             self.server.broadcaster.notify_now("antibody")
             self._send_json(
                 {
@@ -1388,11 +1700,38 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
                 source=str(body.get("source") or "organon"),
                 home=self.server.tree.home,
             )
+            invalidate_ui_static_cache(target_root)
             status_code = 200 if res.get("ok") else 503
             self._send_json(res, status=status_code)
             return
 
         self._send_json({"error": f"Unknown endpoint: {parsed.path}"}, status=404)
+
+
+def probe_running_ui(host: str, port: int, timeout: float = 0.4) -> Optional[Dict[str, Any]]:
+    """Return health payload if an Organon UI server is already listening on `host:port`."""
+    if port <= 0:
+        return None
+    conn: Optional[http.client.HTTPConnection] = None
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        conn.request("GET", "/api/health")
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return None
+        raw = resp.read()
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        if isinstance(data, dict) and data.get("ok") is True and data.get("service") == "organon-ui":
+            return data
+    except (OSError, http.client.HTTPException, json.JSONDecodeError, ValueError):
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+    return None
 
 
 def _pick_bind_port(host: str, preferred_port: int) -> int:
@@ -1411,26 +1750,274 @@ def _pick_bind_port(host: str, preferred_port: int) -> int:
     return preferred_port
 
 
+def _ui_url_for_root(host: str, port: int, target_root: pathlib.Path, default_root: Optional[str] = None) -> str:
+    base = f"http://{host}:{port}"
+    if default_root and str(target_root) == str(default_root):
+        return base
+    return f"{base}/?root={urllib.parse.quote(str(target_root), safe='')}"
+
+
 def run_ui_server(
     root: Optional[str | pathlib.Path] = None,
     port: int = 8765,
     open_browser: bool = True,
     tree: Optional[OrganonTree] = None,
+    *,
+    reuse_running: bool = True,
+    strict_port: bool = False,
+    idle_timeout: float = 0.0,
 ) -> int:
-    engine = tree or OrganonTree()
-    resolved_root = engine.resolve_root(root)
+    resolved_root = OrganonTree.resolve_root(root)
     host = "127.0.0.1"
-    chosen_port = _pick_bind_port(host, port)
-    srv = OrganonUIHTTPServer((host, chosen_port), engine, resolved_root)
+
+    if reuse_running and port > 0:
+        running = probe_running_ui(host, port)
+        if running is not None:
+            target_url = _ui_url_for_root(host, port, resolved_root, running.get("default_root"))
+            print(
+                f"Organon UI already running at http://{host}:{port} "
+                f"(pid={running.get('pid')}, uptime={running.get('uptime_sec')}s) — reusing for {resolved_root}"
+            )
+            if open_browser:
+                webbrowser.open(target_url)
+            else:
+                print(f"URL: {target_url}")
+            return 0
+
+    engine = tree or OrganonTree()
+
+    chosen_port = port if strict_port else _pick_bind_port(host, port)
+    try:
+        srv = OrganonUIHTTPServer((host, chosen_port), engine, resolved_root)
+    except OSError as exc:
+        print(f"Error: failed to bind Organon UI on {host}:{chosen_port}: {exc}", file=sys.stderr)
+        return 1
+
     url = f"http://{host}:{srv.server_port}"
-    print(f"Organon UI running at {url} (root: {resolved_root})")
-    print("Press Ctrl+C to stop.")
+    print(f"Organon UI running at {url} (root: {resolved_root})", flush=True)
+    if idle_timeout > 0:
+        print(f"Auto-exit after {int(idle_timeout)}s idle with zero browser tabs.", flush=True)
+    else:
+        print("Press Ctrl+C to stop.", flush=True)
+
+    stop_idle = threading.Event()
+    if idle_timeout > 0:
+        def _idle_watchdog() -> None:
+            poll_step = max(1.0, min(10.0, idle_timeout / 4.0))
+            while not stop_idle.wait(poll_step):
+                if (
+                    srv.broadcaster.client_count() == 0
+                    and (time.time() - srv.last_activity_at) >= idle_timeout
+                ):
+                    print(f"\nOrganon UI idle for {int(idle_timeout)}s — shutting down.", flush=True)
+                    threading.Thread(target=srv.shutdown, daemon=True).start()
+                    return
+
+        threading.Thread(target=_idle_watchdog, name="organon-ui-idle", daemon=True).start()
+
+    prev_sigterm = None
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+        def _handle_sigterm(_signum: int, _frame: Any) -> None:
+            threading.Thread(target=srv.shutdown, daemon=True).start()
+
+        prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+
     if open_browser:
         threading.Timer(0.25, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        print("\nStopping Organon UI...")
+        print("\nStopping Organon UI...", flush=True)
     finally:
+        stop_idle.set()
+        if prev_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except ValueError:
+                pass
         srv.server_close()
     return 0
+
+
+def _resolve_service_program_args(
+    *,
+    port: int,
+    root: pathlib.Path,
+    idle_timeout: float = 0.0,
+) -> List[str]:
+    orgn_bin = shutil.which("orgn") or shutil.which("organon")
+    if orgn_bin and pathlib.Path(orgn_bin).is_file():
+        cmd = [str(pathlib.Path(orgn_bin)), "ui"]
+    else:
+        cmd = [sys.executable, "-m", "organon.cli", "ui"]
+    cmd.extend(["--no-open", "--no-reuse", "--strict-port", "--port", str(int(port)), "--root", str(root)])
+    if idle_timeout > 0:
+        cmd.extend(["--idle-timeout", str(int(idle_timeout))])
+    return cmd
+
+
+def launchd_plist_path(home: Optional[pathlib.Path] = None) -> pathlib.Path:
+    base = (home or pathlib.Path.home()).resolve()
+    return base / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+
+
+def build_launchd_plist(
+    *,
+    port: int = 8765,
+    root: Optional[pathlib.Path] = None,
+    idle_timeout: float = 0.0,
+    home: Optional[pathlib.Path] = None,
+    log_path: Optional[pathlib.Path] = None,
+    program_args: Optional[List[str]] = None,
+) -> bytes:
+    home_dir = (home or pathlib.Path.home()).resolve()
+    eff_root = (root or home_dir).resolve()
+    eff_log = str(log_path or DEFAULT_UI_LOG_PATH)
+    args = program_args or _resolve_service_program_args(port=port, root=eff_root, idle_timeout=idle_timeout)
+    path_env = ":".join(
+        [
+            str(home_dir / ".local" / "bin"),
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+    )
+    payload: Dict[str, Any] = {
+        "Label": LAUNCHD_LABEL,
+        "ProgramArguments": args,
+        "RunAtLoad": True,
+        "KeepAlive": idle_timeout <= 0,
+        "ThrottleInterval": 5,
+        "ProcessType": "Standard",
+        "WorkingDirectory": str(eff_root),
+        "EnvironmentVariables": {
+            "PATH": path_env,
+            "HOME": str(home_dir),
+            "PYTHONUNBUFFERED": "1",
+        },
+        "StandardOutPath": eff_log,
+        "StandardErrorPath": eff_log,
+    }
+    return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=False)
+
+
+def _run_launchctl(args: List[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["launchctl", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def manage_ui_service(
+    action: str,
+    *,
+    port: int = 8765,
+    root: Optional[str | pathlib.Path] = None,
+    idle_timeout: float = 0.0,
+    home: Optional[pathlib.Path] = None,
+    log_path: Optional[pathlib.Path] = None,
+) -> Tuple[int, str]:
+    """Install, uninstall, restart, or inspect the macOS LaunchAgent for `orgn ui`."""
+    act = action.strip().lower()
+    if act not in ("install", "uninstall", "status", "restart"):
+        return 1, f"Unknown service action '{action}'. Expected: install | uninstall | status | restart."
+
+    if sys.platform != "darwin":
+        return (
+            1,
+            f"`orgn ui service {act}` currently automates macOS launchd only. "
+            "On Linux/Windows, run `orgn ui --no-open --no-reuse --strict-port` under systemd or your supervisor.",
+        )
+
+    home_dir = (home or pathlib.Path.home()).resolve()
+    plist_file = launchd_plist_path(home=home_dir)
+    uid = os.getuid()
+    domain = f"gui/{uid}"
+    service_target = f"{domain}/{LAUNCHD_LABEL}"
+    eff_log = log_path or DEFAULT_UI_LOG_PATH
+
+    if act == "status":
+        installed = plist_file.is_file()
+        health = probe_running_ui("127.0.0.1", port)
+        lines = [
+            f"LaunchAgent plist : {plist_file} ({'installed' if installed else 'not installed'})",
+            f"Log file          : {eff_log}",
+        ]
+        if health is not None:
+            lines.append(
+                f"Live server       : RUNNING http://127.0.0.1:{port} "
+                f"(pid={health.get('pid')}, uptime={health.get('uptime_sec')}s, "
+                f"sse_clients={health.get('sse_clients')}, root={health.get('default_root')})"
+            )
+        else:
+            lines.append(f"Live server       : NOT REACHABLE on http://127.0.0.1:{port}")
+        if eff_log.is_file():
+            try:
+                lines.append(f"Log size          : {eff_log.stat().st_size} bytes")
+            except OSError:
+                pass
+        return 0, "\n".join(lines)
+
+    if act == "uninstall":
+        _run_launchctl(["bootout", domain, str(plist_file)])
+        removed = False
+        if plist_file.is_file():
+            plist_file.unlink()
+            removed = True
+        return 0, (
+            f"Uninstalled {LAUNCHD_LABEL} ({'removed ' + str(plist_file) if removed else 'plist was already absent'})."
+        )
+
+    if act == "restart":
+        if not plist_file.is_file():
+            return 1, f"Service plist not found at {plist_file}. Run `orgn ui service install` first."
+        kick = _run_launchctl(["kickstart", "-k", service_target])
+        if kick.returncode != 0:
+            _run_launchctl(["bootout", domain, str(plist_file)])
+            boot = _run_launchctl(["bootstrap", domain, str(plist_file)])
+            if boot.returncode != 0:
+                return 1, f"Failed to restart {LAUNCHD_LABEL}: {(boot.stderr or kick.stderr).strip()}"
+        for _ in range(15):
+            health = probe_running_ui("127.0.0.1", port, timeout=0.3)
+            if health is not None:
+                return 0, f"Restarted {LAUNCHD_LABEL} -> http://127.0.0.1:{port} (pid={health.get('pid')})"
+            time.sleep(0.2)
+        return 1, f"Restarted {LAUNCHD_LABEL}, but http://127.0.0.1:{port}/api/health did not respond. Check {eff_log}."
+
+    # act == "install"
+    eff_root = OrganonTree.resolve_root(root) if root else home_dir
+    plist_file.parent.mkdir(parents=True, exist_ok=True)
+    plist_bytes = build_launchd_plist(
+        port=port,
+        root=eff_root,
+        idle_timeout=idle_timeout,
+        home=home_dir,
+        log_path=eff_log,
+    )
+    plist_file.write_bytes(plist_bytes)
+
+    _run_launchctl(["bootout", domain, str(plist_file)])
+    boot = _run_launchctl(["bootstrap", domain, str(plist_file)])
+    if boot.returncode != 0:
+        return 1, f"Wrote {plist_file}, but `launchctl bootstrap` failed: {boot.stderr.strip()}"
+    _run_launchctl(["kickstart", "-k", service_target])
+
+    for _ in range(15):
+        health = probe_running_ui("127.0.0.1", port, timeout=0.3)
+        if health is not None:
+            return 0, (
+                f"Installed & started {LAUNCHD_LABEL} -> http://127.0.0.1:{port} "
+                f"(pid={health.get('pid')}, default_root={eff_root}, log={eff_log})\n"
+                f"Tip: run `orgn ui` in any repo to instantly open that repo in the running background UI."
+            )
+        time.sleep(0.2)
+    return 1, (
+        f"Installed {plist_file}, but http://127.0.0.1:{port}/api/health is not responding yet. "
+        f"If another foreground `orgn ui` holds port {port}, stop it and run `orgn ui service restart`. "
+        f"Logs: {eff_log}"
+    )

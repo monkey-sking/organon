@@ -2308,7 +2308,7 @@
     branchGroup: "all",
     mapQuery: "",
     drawerUri: "",
-    currentRoot: "",
+    currentRoot: new URLSearchParams(window.location.search).get("root") || "",
     repoFocus: true,
     sidebarOpen: false,
     sidebarUserPinned: null,
@@ -6222,8 +6222,12 @@
       const qRoot = state.currentRoot ? `?root=${encodeURIComponent(state.currentRoot)}` : "";
       const res = await fetch(`/api/workspaces${qRoot}`);
       const data = await res.json();
-      const ws = Array.isArray(data.workspaces) ? data.workspaces : [];
+      const ws = Array.isArray(data.workspaces) ? data.workspaces.slice() : [];
       const cur = state.currentRoot || data.current_root || "";
+      if (cur && !ws.some((w) => w.root === cur)) {
+        const parts = cur.replace(/\/+$/, "").split("/");
+        ws.unshift({ root: cur, name: parts[parts.length - 1] || cur });
+      }
       const sel = $("wsSelect");
       if (sel && ws.length > 0) {
         sel.innerHTML = ws.map((w) => `<option value="${esc(w.root)}"${w.root === cur ? " selected" : ""}>${esc(w.name)}</option>`).join("");
@@ -6232,11 +6236,46 @@
   }
 
   let _loadedOnce = false;
+  let _snapshotInFlight = false;
+  let _snapshotPending = false;
+  let _snapshotPendingPreferLive = false;
+  let _sseDebounceTimer = null;
+
+  function scheduleSnapshotRefresh(preferLatestLive = true, delayMs = 350) {
+    _snapshotPendingPreferLive = _snapshotPendingPreferLive || preferLatestLive;
+    if (document.hidden) {
+      _snapshotPending = true;
+      return;
+    }
+    if (_snapshotInFlight) {
+      _snapshotPending = true;
+      return;
+    }
+    clearTimeout(_sseDebounceTimer);
+    _sseDebounceTimer = setTimeout(() => {
+      _sseDebounceTimer = null;
+      const pref = _snapshotPendingPreferLive;
+      _snapshotPendingPreferLive = false;
+      loadSnapshot(pref);
+    }, delayMs);
+  }
+
   async function loadSnapshot(preferLatestLive = false) {
+    if (_snapshotInFlight) {
+      _snapshotPending = true;
+      _snapshotPendingPreferLive = _snapshotPendingPreferLive || preferLatestLive;
+      return;
+    }
+    _snapshotInFlight = true;
+    const reqRoot = state.currentRoot;
     try {
-      const qRoot = state.currentRoot ? `?root=${encodeURIComponent(state.currentRoot)}` : "";
+      const qRoot = reqRoot ? `?root=${encodeURIComponent(reqRoot)}` : "";
       const res = await fetch(`/api/snapshot${qRoot}`);
       const snap = await res.json();
+      if (reqRoot !== state.currentRoot) {
+        _snapshotPending = true;
+        return;
+      }
       const isFirst = !_loadedOnce;
       _loadedOnce = true;
       state.snapshot = snap;
@@ -6267,7 +6306,16 @@
           });
         }
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _snapshotInFlight = false;
+      if (_snapshotPending && !document.hidden) {
+        _snapshotPending = false;
+        const pref = _snapshotPendingPreferLive;
+        _snapshotPendingPreferLive = false;
+        scheduleSnapshotRefresh(pref, 200);
+      }
+    }
   }
 
   function connectSSE() {
@@ -6275,9 +6323,18 @@
     es.onopen = () => $("sseDot").classList.remove("offline");
     es.onerror = () => $("sseDot").classList.add("offline");
     es.addEventListener("update", () => {
-      loadSnapshot(true);
+      scheduleSnapshotRefresh(true, 350);
     });
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && _snapshotPending) {
+      _snapshotPending = false;
+      const pref = _snapshotPendingPreferLive;
+      _snapshotPendingPreferLive = false;
+      loadSnapshot(pref);
+    }
+  });
 
   window.addEventListener("resize", () => {
     resizeCosmosCanvas();
@@ -6286,6 +6343,15 @@
 
   $("wsSelect").addEventListener("change", (ev) => {
     state.currentRoot = ev.target.value || "";
+    try {
+      const nextUrl = new URL(window.location.href);
+      if (state.currentRoot) {
+        nextUrl.searchParams.set("root", state.currentRoot);
+      } else {
+        nextUrl.searchParams.delete("root");
+      }
+      window.history.replaceState(null, "", nextUrl.toString());
+    } catch (_) {}
     state.activeFlow = null;
     state.selectedMapUri = "";
     state.slicePreviewCache = {};

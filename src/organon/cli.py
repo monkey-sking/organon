@@ -18,7 +18,7 @@ from .roles import load_roles, render_role_brief
 from .slim import apply_slim, audit_bloat, render_audit_report, restore_slim
 from .tap import run_hook_recall, run_tap_from_stdin
 from .tree import OrganonTree
-from .ui_server import run_ui_server
+from .ui_server import manage_ui_service, run_ui_server
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -110,9 +110,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_distill.add_argument("--json", action="store_true", help="Emit JSON output")
 
     p_ui = sub.add_parser("ui", help="Launch local 3-tab Organon Context OS web UI (Live Flow · Knowledge Map · Distill)")
+    p_ui.add_argument("ui_args", nargs="*", help="Optional background service control: service <install|status|restart|uninstall>")
     p_ui.add_argument("--root", help="Repository root path")
     p_ui.add_argument("--port", type=int, default=8765, help="Local 127.0.0.1 HTTP port (default: 8765)")
     p_ui.add_argument("--no-open", action="store_true", help="Do not auto-open browser tab")
+    p_ui.add_argument("--no-reuse", action="store_true", help="Do not reuse an already running Organon UI instance on --port")
+    p_ui.add_argument("--strict-port", action="store_true", help="Fail if --port is already bound instead of sliding ports")
+    p_ui.add_argument("--idle-timeout", type=float, default=0.0, help="Auto-exit after N idle seconds with zero SSE tabs (0 = stay running)")
 
     p_tap = sub.add_parser("tap", help="Passive PostToolUse/PreCompact hook collector: reads hook JSON on stdin")
     p_tap.add_argument("--source", default="hook", help="Host/session prefix (e.g. antigravity, claude, codex)")
@@ -236,6 +240,34 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(render_audit_report(audit))
         return 0
+
+    if args.command == "ui":
+        ui_args = list(getattr(args, "ui_args", []) or [])
+        if ui_args:
+            if ui_args[0] == "service":
+                act = ui_args[1] if len(ui_args) >= 2 else "status"
+                rc, msg = manage_ui_service(
+                    act,
+                    port=args.port,
+                    root=args.root,
+                    idle_timeout=args.idle_timeout,
+                )
+                print(msg, file=(sys.stdout if rc == 0 else sys.stderr))
+                return rc
+            print(
+                f"Error: unknown ui subcommand '{' '.join(ui_args)}'. "
+                "Try: orgn ui service <install|status|restart|uninstall>",
+                file=sys.stderr,
+            )
+            return 2
+        return run_ui_server(
+            root=args.root,
+            port=args.port,
+            open_browser=not args.no_open,
+            reuse_running=not args.no_reuse,
+            strict_port=args.strict_port,
+            idle_timeout=args.idle_timeout,
+        )
 
     tree = OrganonTree()
 
@@ -403,14 +435,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(out)
             return rc
         return 0
-
-    if args.command == "ui":
-        return run_ui_server(
-            root=args.root,
-            port=args.port,
-            open_browser=not args.no_open,
-            tree=tree,
-        )
 
     parser.print_help()
     return 0
