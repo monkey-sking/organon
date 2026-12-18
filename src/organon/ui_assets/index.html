@@ -709,6 +709,12 @@
     height: 100%;
     overflow: hidden;
   }
+  .cosmos-stage.mode-3d {
+    background: radial-gradient(circle at 50% 48%, #faf8f3 0%, #f3f0e8 65%, #eae5da 100%);
+  }
+  html[data-theme="dark"] .cosmos-stage.mode-3d {
+    background: radial-gradient(circle at 50% 48%, #121622 0%, #0b0e15 55%, #07090e 100%);
+  }
 
   .cosmos-canvas {
     display: block;
@@ -718,6 +724,28 @@
   }
   .cosmos-canvas.dragging { cursor: grabbing; }
   .cosmos-canvas.pointer { cursor: pointer; }
+  .cosmos-canvas-3d {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: none;
+    cursor: grab;
+    z-index: 2;
+  }
+  .cosmos-canvas-3d.active { display: block; }
+  .cosmos-canvas-3d.dragging { cursor: grabbing; }
+  .cosmos-canvas-3d.pointer { cursor: pointer; }
+  .cosmos-label-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: none;
+    pointer-events: none;
+    z-index: 4;
+  }
+  .cosmos-label-canvas.active { display: block; }
 
   /* Floating Top-Left HUD: Directory Toggle + Search + Group Legend */
   .cosmos-hud-tl {
@@ -729,7 +757,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 7px;
-    max-width: calc(100% - 410px);
+    max-width: calc(100% - 540px);
   }
   .search-glass {
     width: 174px;
@@ -846,6 +874,83 @@
     background: var(--amber-soft);
     color: var(--amber);
   }
+  .dim-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(20px) saturate(180%);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-pill);
+    gap: 2px;
+  }
+  .dim-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--ink-sec);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 660;
+    padding: 4px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    letter-spacing: 0.02em;
+  }
+  .dim-btn:hover { color: var(--ink); }
+  .dim-btn.active {
+    background: var(--blue);
+    color: #ffffff;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+  }
+  .dim-btn:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+  }
+  .force-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--ink-sec);
+  }
+  .force-switch {
+    appearance: none;
+    width: 34px;
+    height: 19px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-subtle);
+    position: relative;
+    cursor: pointer;
+    transition: background 0.16s ease, border-color 0.16s ease;
+    flex-shrink: 0;
+  }
+  .force-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--ink-sec);
+    transition: transform 0.16s ease, background 0.16s ease;
+  }
+  .force-switch[aria-checked="true"] {
+    background: var(--blue-soft);
+    border-color: var(--blue-border);
+  }
+  .force-switch[aria-checked="true"]::after {
+    transform: translateX(15px);
+    background: var(--blue);
+  }
 
   /* Obsidian Physics Popover */
   .forces-popover {
@@ -880,13 +985,13 @@
     cursor: pointer;
   }
 
-  /* Selected Star Inspector Card (Bottom-Left) */
+  /* Selected Star Inspector Card (Bottom-Left, cleanly above bottom dock) */
   .star-card {
     position: absolute;
     left: 18px;
-    bottom: 20px;
+    bottom: 74px;
     z-index: 14;
-    width: min(360px, calc(100% - 36px));
+    width: min(336px, calc(100% - 36px));
     padding: 15px 18px;
     border-radius: 18px;
     background: var(--bg-glass);
@@ -920,6 +1025,57 @@
     color: var(--ink-sec);
     margin-top: 8px;
     line-height: 1.45;
+  }
+  .star-card-links {
+    margin-top: 10px;
+    padding-top: 9px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .star-link-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 4px 7px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.14s ease;
+  }
+  .star-link-row:hover { background: var(--bg-soft); }
+  .star-link-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 560;
+  }
+  .star-link-bar {
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--line);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .star-link-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+  }
+  .star-link-meta {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--ink-ter);
+    flex-shrink: 0;
   }
   .star-card-actions {
     display: flex;
@@ -1311,6 +1467,29 @@
     cursor: pointer;
     flex-shrink: 0;
   }
+  .promo-btn-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .promo-head-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .promo-rule-pill {
+    font-size: 11.5px;
+    color: var(--ink-ter);
+  }
+  .promo-sub-sep {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--line-strong);
+  }
   .promote-btn:hover { filter: brightness(1.08); }
 
   .distill-right {
@@ -1593,6 +1772,9 @@
   }
   .toast.show { display: block; }
 
+  @media (max-width: 1280px) {
+    .cosmos-hint { display: none; }
+  }
   @media (max-width: 1060px) {
     .topbar { grid-template-columns: 1fr; justify-items: center; }
     .flow-workbench { grid-template-columns: 1fr; height: auto; }
@@ -1676,6 +1858,8 @@
 
       <div class="cosmos-stage" id="cosmosStage">
         <canvas class="cosmos-canvas" id="cosmosCanvas"></canvas>
+        <canvas class="cosmos-canvas-3d" id="cosmosCanvas3d"></canvas>
+        <canvas class="cosmos-label-canvas" id="cosmosLabelCanvas"></canvas>
 
         <!-- Top-Left: Directory Toggle + Search & Branch Constellation Legend with Counts -->
         <div class="cosmos-hud-tl">
@@ -1691,8 +1875,13 @@
           </div>
         </div>
 
-        <!-- Top-Right: Repo Focus + Timelapse + Real Telemetry Replay + Reset + Physics Sliders -->
+        <!-- Top-Right: 2D/3D Switch + 3D Strata + Repo Focus + Timelapse + Real Telemetry Replay + Reset + Physics Sliders -->
         <div class="cosmos-hud-tr">
+          <div class="dim-pill" id="dimToggle" role="group" aria-label="2D or 3D view">
+            <button class="dim-btn" data-dim="2d" id="dim2dBtn">2D</button>
+            <button class="dim-btn active" data-dim="3d" id="dim3dBtn">3D</button>
+          </div>
+          <button class="cosmos-btn" id="strataToggleBtn" style="display:none;"></button>
           <button class="cosmos-btn" id="repoFocusBtn"></button>
           <button class="cosmos-btn" id="timelapseBtn"></button>
           <button class="cosmos-btn" id="replayBtn"></button>
@@ -1714,6 +1903,10 @@
             <div class="force-label"><span id="lblLinkDist"></span><span id="valLinkDist">112</span></div>
             <input type="range" class="force-slider" id="sldDist" min="50" max="200" value="112" />
           </div>
+          <div class="force-toggle-row" id="autoRotateRow">
+            <span id="lblAutoRotate"></span>
+            <button type="button" class="force-switch" id="autoRotateToggle" role="switch" aria-checked="false"></button>
+          </div>
         </div>
 
         <!-- Selected Star Inspector Card -->
@@ -1726,6 +1919,7 @@
             <button class="icon-pill" id="starCardClose" style="padding:3px 9px;">✕</button>
           </div>
           <div class="star-card-sub" id="starCardSub"></div>
+          <div class="star-card-links" id="starCardLinks" style="display:none;"></div>
           <div class="star-card-actions">
             <button class="mini-action-btn primary" id="starReadBtn"></button>
             <button class="mini-action-btn" id="starFlowBtn"></button>
@@ -1810,6 +2004,7 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="/assets/three.organon.min.js"></script>
 <script>
 (() => {
   const I18N = {
@@ -1834,6 +2029,14 @@
       gatePassed: "强制执行 · 建造者 != 验收者",
       searchPh: "搜索星图节点...",
       cosmosHint: "拖拽星体牵引弹簧星簇 · 滚轮缩放 · 单击放电聚焦 · 双击阅读切片",
+      cosmosHint3d: "左键旋转 · 右键平移 · 滚轮缩放 · 单击放电",
+      layoutGalaxy: "🌌 星云",
+      layoutStrata: "🧬 皮层",
+      strataTop: "规则与免疫层 · Rules & Shields",
+      strataMid: "知识与技能层 · Docs & Skills",
+      strataBase: "记忆与工具层 · Memory & MCP",
+      lblAutoRotate: "3D 自动缓旋",
+      webglFallback: "当前浏览器未开启 WebGL，已自动回退至 2D 星图模式",
       grpAll: "全部星系",
       colDocs: "文档",
       colRules: "规则",
@@ -1870,7 +2073,9 @@
       fltFading: (n) => `即将衰减 (${n})`,
       fltOrphan: (n) => `外围孤星 (${n})`,
       sleepPrune: "睡眠清理",
-      prunedToast: (s, o) => `睡眠清理完成：移除 ${s} 条过期/孤立突触（其中死链接 ${o} 条）`,
+      prunedToast: (s, o, ap = 0) => ap > 0
+        ? `睡眠巩固完成：自动固化 ${ap} 对高频突触，清理 ${s} 条过期/孤立突触（死链接 ${o} 条）`
+        : `睡眠清理完成：移除 ${s} 条过期/孤立突触（其中死链接 ${o} 条）`,
       ladderTitle: "五阶向上蒸馏阶梯",
       l5Title: "5. 跨层逻辑推理能力",
       l5Sub: (r) => `${r} 个分权岗位协同`,
@@ -1882,10 +2087,21 @@
       l2Sub: (dc) => `${dc} 篇活跃文档与复盘`,
       l1Title: "1. 原始对话与纠错流 (AMH Stream)",
       promoHeader: "高频赫布共激活晋升候选",
+      promoRuleHint: (co, s) => `满 ${co} 次且跨 ${s} 会话自动固化`,
       promoEmpty: "暂无待晋升的赫布突触对（日常共同激活 ≥ 2 次后自动浮现）",
+      promoProgress: (co, minCo, s, minS) => `共激活 ${co}/${minCo} 次 · ${s}/${minS} 会话`,
+      promoHubOnly: "全局入口 · 仅手动固化",
+      autoPromotedHeader: (n) => `✨ 已自动固化 · ${n}`,
+      sessionsCount: (n) => `${n} 会话`,
+      undoPromoteBtn: "撤销",
+      undonePromoteToast: "已撤销固化并解绑该突触",
       coFired: (n) => `共激活 ${n} 次`,
       promoteBtn: "晋升固化",
       promotedToast: "已晋升固化为永久显式突触",
+      edgeKindExplicit: "永久",
+      edgeKindHebbian: "共激活",
+      edgeKindAntibody: "护盾",
+      edgeKindInnate: "引用",
       retroTitle: (n) => `裸奔复盘预警 · ${n}`,
       retroBar: (g, u) => `${g} 篇已配门禁 / ${u} 篇缺少门禁脚本`,
       missingGate: "缺少自动化门禁脚本",
@@ -1954,6 +2170,14 @@
       gatePassed: "Mandatory Check · builder != verifier",
       searchPh: "Search star nodes...",
       cosmosHint: "Drag stars to stretch clusters · Scroll to zoom · Click to discharge · Double-click to read",
+      cosmosHint3d: "Orbit · Right-drag pan · Scroll zoom · Click discharge",
+      layoutGalaxy: "🌌 Galaxy",
+      layoutStrata: "🧬 Strata",
+      strataTop: "Rules & Immune Shields",
+      strataMid: "Docs & Skills Cortex",
+      strataBase: "Memory & MCP Substrate",
+      lblAutoRotate: "3D Auto-Orbit",
+      webglFallback: "WebGL unavailable in this browser; switched to 2D Star Graph",
       grpAll: "All Stars",
       colDocs: "Docs",
       colRules: "Rules",
@@ -1990,7 +2214,9 @@
       fltFading: (n) => `Fading Soon (${n})`,
       fltOrphan: (n) => `Orphans (${n})`,
       sleepPrune: "Sleep Prune",
-      prunedToast: (s, o) => `Sleep prune complete: removed ${s} stale/orphan edge(s) (${o} orphans)`,
+      prunedToast: (s, o, ap = 0) => ap > 0
+        ? `Sleep consolidation: auto-promoted ${ap} pair(s), pruned ${s} stale/orphan edge(s) (${o} orphans)`
+        : `Sleep prune complete: removed ${s} stale/orphan edge(s) (${o} orphans)`,
       ladderTitle: "Upward Distillation Ladder",
       l5Title: "5. Cross-Layer Reasoning",
       l5Sub: (r) => `${r} specialized roles`,
@@ -2002,10 +2228,21 @@
       l2Sub: (dc) => `${dc} active docs & retros`,
       l1Title: "1. Raw Turns (AMH Stream)",
       promoHeader: "Hebbian Promotion Candidates",
+      promoRuleHint: (co, s) => `Auto-promotes at ${co}x across ${s} sessions`,
       promoEmpty: "No recurring Hebbian pairs awaiting promotion yet",
+      promoProgress: (co, minCo, s, minS) => `${co}/${minCo}x · ${s}/${minS} sessions`,
+      promoHubOnly: "Global hub · manual only",
+      autoPromotedHeader: (n) => `✨ Auto-Promoted · ${n}`,
+      sessionsCount: (n) => `${n} sessions`,
+      undoPromoteBtn: "Undo",
+      undonePromoteToast: "Undid promotion and unbound synapse",
       coFired: (n) => `${n}x co-fired`,
       promoteBtn: "Promote",
       promotedToast: "Promoted to permanent explicit synapse",
+      edgeKindExplicit: "Pinned",
+      edgeKindHebbian: "Hebbian",
+      edgeKindAntibody: "Shield",
+      edgeKindInnate: "Ref",
       retroTitle: (n) => `Unguarded Retros · ${n}`,
       retroBar: (g, u) => `${g} Guarded / ${u} Exposed`,
       missingGate: "Missing gate script",
@@ -2059,6 +2296,10 @@
     lang: localStorage.getItem("orgn_lang") || "zh",
     themePref: localStorage.getItem("orgn_theme") || "auto",
     activeTab: "map",
+    mapDim: localStorage.getItem("orgn_map_dim") || "3d",
+    map3dLayout: localStorage.getItem("orgn_map_3d_layout") || "galaxy",
+    autoRotate3d: localStorage.getItem("orgn_map_3d_rotate") === "1",
+    webglAvailable: true,
     snapshot: null,
     activeFlow: null,
     selectedMapUri: "",
@@ -2104,6 +2345,9 @@
     const effective = state.themePref === "auto" ? (prefersDark ? "dark" : "light") : state.themePref;
     document.documentElement.setAttribute("data-theme", effective);
     $("themeBtn").textContent = t().themeLabels[state.themePref];
+    if (typeof cosmos3D !== "undefined" && cosmos3D.ready) {
+      cosmos3D.syncTheme();
+    }
   }
   if (window.matchMedia) {
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -2197,7 +2441,8 @@
     $("tabBtnDistill").textContent = tr.tabDistill;
     $("drawerToFlowBtn").textContent = tr.openInFlow;
     $("mapSearch").placeholder = tr.searchPh;
-    $("cosmosHint").textContent = tr.cosmosHint;
+    $("cosmosHint").textContent = state.mapDim === "3d" ? tr.cosmosHint3d : tr.cosmosHint;
+    $("lblAutoRotate").textContent = tr.lblAutoRotate;
     $("grpAll").textContent = tr.grpAll;
     $("grpDocs").textContent = tr.colDocs;
     $("grpRules").textContent = tr.colRules;
@@ -2523,6 +2768,22 @@
     mem_mcp: 5.02
   };
 
+  const SECTOR_VEC3 = {
+    docs: [0.64, 0.14, 0.75],
+    rules: [-0.46, 0.78, 0.42],
+    skills: [0.74, -0.06, -0.67],
+    shields: [0.16, 0.88, -0.45],
+    mem_mcp: [-0.66, -0.68, -0.32]
+  };
+
+  const STRATA_Y = {
+    rules: 112,
+    shields: 118,
+    docs: 6,
+    skills: -6,
+    mem_mcp: -112
+  };
+
   const graphSim = {
     nodes: [],
     nodeByUri: new Map(),
@@ -2574,6 +2835,7 @@
   function resizeCosmosCanvas() {
     const stage = $("cosmosStage") || $("cosmosShell");
     const canvas = $("cosmosCanvas");
+    const labelCanvas = $("cosmosLabelCanvas");
     if (!stage || !canvas) return;
     const rect = stage.getBoundingClientRect();
     if (rect.width < 40 || rect.height < 40) return;
@@ -2583,6 +2845,13 @@
     graphSim.dpr = dpr;
     canvas.width = Math.round(rect.width * dpr);
     canvas.height = Math.round(rect.height * dpr);
+    if (labelCanvas) {
+      labelCanvas.width = Math.round(rect.width * dpr);
+      labelCanvas.height = Math.round(rect.height * dpr);
+    }
+    if (typeof cosmos3D !== "undefined" && cosmos3D.ready) {
+      cosmos3D.resize(rect.width, rect.height, dpr);
+    }
   }
 
   function screenToWorld(sx, sy) {
@@ -2594,6 +2863,11 @@
 
   function centerCameraOnNode(node, minScale = 1.2) {
     if (!node) return;
+    if (state.mapDim === "3d" && typeof cosmos3D !== "undefined" && cosmos3D.ready) {
+      cosmos3D.centerOnNode(node);
+      ensureAnimationLoop();
+      return;
+    }
     const nextScale = Math.max(graphSim.camScale, minScale);
     graphSim.camTarget = {
       x: -node.x * nextScale,
@@ -2617,7 +2891,7 @@
       if (wasCollapsed !== !state.sidebarOpen) {
         requestAnimationFrame(() => {
           resizeCosmosCanvas();
-          if (state.activeTab === "map") drawStarGraph();
+          if (state.activeTab === "map") drawActiveMap();
         });
       }
     }
@@ -2789,6 +3063,23 @@
     });
   }
 
+  function computeEdgeCloseness(e) {
+    const w = Math.max(0.15, Number(e.weight || 0.7));
+    const co = Math.max(0, Number(e.coactivations || 0));
+    const wNorm = Math.min(1, Math.max(0, (w - 0.5) / 1.5));
+    const coNorm = Math.min(1, Math.log1p(co) / Math.log1p(16));
+    if (e.kind === "explicit") {
+      return Math.min(1, 0.52 + 0.20 * wNorm + 0.28 * coNorm);
+    }
+    if (e.kind === "hebbian") {
+      return Math.min(0.92, 0.22 + 0.38 * wNorm + 0.32 * coNorm);
+    }
+    if (e.kind === "antibody") {
+      return Math.min(0.90, 0.55 + 0.30 * wNorm);
+    }
+    return Math.min(0.45, 0.08 + 0.34 * wNorm);
+  }
+
   function rebuildGraphFromSnapshot(isFirstLoad) {
     if (!state.snapshot) return;
     const km = state.snapshot.knowledge_map;
@@ -2830,6 +3121,14 @@
         ? 42 + Math.sqrt(idxCounter + 1) * 28
         : 185 + Math.sqrt(idxCounter + 1) * 22;
       const initAngle = golden * 0.72 + sector * 0.28;
+      const sec3 = SECTOR_VEC3[grp] || [0, 0, 1];
+      const elev = Math.sin(idxCounter * 1.6180339) * 0.72;
+      const initZ = state.map3dLayout === "strata"
+        ? Math.sin(initAngle) * spiralR * 0.85
+        : (sec3[2] * spiralR * 0.52 + elev * spiralR * 0.56);
+      const initY = state.map3dLayout === "strata"
+        ? (STRATA_Y[grp] || 0) + (Math.cos(idxCounter * 2.1) * 10)
+        : Math.sin(initAngle) * spiralR;
 
       const node = {
         uri: item.uri,
@@ -2846,11 +3145,14 @@
         mtime: Number(item.mtime || 0),
         r: baseR,
         x: prev ? prev.x : Math.cos(initAngle) * spiralR,
-        y: prev ? prev.y : Math.sin(initAngle) * spiralR,
+        y: prev ? prev.y : initY,
+        z: prev && typeof prev.z === "number" ? prev.z : initZ,
         vx: prev ? prev.vx : 0,
         vy: prev ? prev.vy : 0,
+        vz: prev && typeof prev.vz === "number" ? prev.vz : 0,
         fx: null,
         fy: null,
+        fz: null,
         energy: prev ? prev.energy : 0,
         birthScale: prev ? prev.birthScale : 1.0
       };
@@ -2933,12 +3235,19 @@
         kind: e.kind,
         weight: Number(e.weight || 0.7),
         coactivations: Number(e.coactivations || 0),
+        distinct_sessions: Number(e.distinct_sessions || 0),
+        auto_promoted: Boolean(e.auto_promoted),
+        days_left: e.days_left != null ? Number(e.days_left) : null,
         reason: e.reason || "",
         energy: 0
       };
+      edgeObj.closeness = computeEdgeCloseness(edgeObj);
       nextEdges.push(edgeObj);
       nextAdj.get(sNode.uri).push({ other: tNode, edge: edgeObj });
       nextAdj.get(tNode.uri).push({ other: sNode, edge: edgeObj });
+    });
+    nextAdj.forEach((arr) => {
+      arr.sort((a, b) => (b.edge.closeness - a.edge.closeness) || (b.edge.weight - a.edge.weight));
     });
 
     graphSim.nodes = nextNodes;
@@ -2970,6 +3279,9 @@
     else if (count > 85) graphSim.camScale = 0.86;
     else if (count <= 20) graphSim.camScale = 1.24;
     else graphSim.camScale = 1.04;
+    if (state.mapDim === "3d" && typeof cosmos3D !== "undefined" && cosmos3D.ready) {
+      cosmos3D.fitCamera(count, true);
+    }
   }
 
   /* ==================== 2D NEURAL DISCHARGE ENGINE ==================== */
@@ -3029,12 +3341,13 @@
 
       edge.energy = Math.max(edge.energy, hop === 0 ? 1.0 : 0.68);
       const isAmber = edge.kind === "antibody" || other.group === "shields" || node.group === "shields";
+      const c = typeof edge.closeness === "number" ? edge.closeness : 0.35;
       graphSim.bolts.push({
         from: node,
         to: other,
         edge,
         t: 0.0,
-        speed: (hop === 0 ? 0.025 : 0.030) + Math.random() * 0.007,
+        speed: (hop === 0 ? 0.022 : 0.027) + c * 0.014 + Math.random() * 0.005,
         colorKind: isAmber ? "amber" : (edge.kind === "hebbian" || edge.kind === "explicit" ? "violet" : "blue"),
         hop,
         allowCascade
@@ -3325,10 +3638,17 @@
     sorted.forEach((n, idx) => {
       const ang = idx * 2.3999632;
       const rad = 16 + Math.sqrt(idx + 1) * 14;
+      const phi = Math.acos(1 - 2 * ((idx + 0.5) / Math.max(1, sorted.length)));
       n.x = Math.cos(ang) * rad;
-      n.y = Math.sin(ang) * rad;
+      n.y = state.mapDim === "3d" && state.map3dLayout === "strata"
+        ? (STRATA_Y[n.group] || 0)
+        : Math.sin(ang) * rad;
+      n.z = state.mapDim === "3d"
+        ? (state.map3dLayout === "strata" ? Math.sin(ang) * rad : Math.cos(phi) * rad)
+        : 0;
       n.vx = 0;
       n.vy = 0;
+      n.vz = 0;
       n.birthScale = 0.08;
       n.energy = 0;
     });
@@ -3424,6 +3744,26 @@
       rfBtn.textContent = state.repoFocus ? tr.repoFocusOn : tr.repoFocusOff;
       rfBtn.classList.toggle("active", state.repoFocus);
     }
+    const is3d = state.mapDim === "3d";
+    const d2 = $("dim2dBtn");
+    const d3 = $("dim3dBtn");
+    if (d2) d2.classList.toggle("active", !is3d);
+    if (d3) {
+      d3.classList.toggle("active", is3d);
+      d3.disabled = !state.webglAvailable;
+    }
+    const stBtn = $("strataToggleBtn");
+    if (stBtn) {
+      stBtn.style.display = is3d ? "inline-flex" : "none";
+      stBtn.textContent = state.map3dLayout === "strata" ? tr.layoutStrata : tr.layoutGalaxy;
+      stBtn.classList.toggle("active", state.map3dLayout === "strata");
+    }
+    const arRow = $("autoRotateRow");
+    if (arRow) arRow.style.display = is3d ? "flex" : "none";
+    const arToggle = $("autoRotateToggle");
+    if (arToggle) arToggle.setAttribute("aria-checked", state.autoRotate3d ? "true" : "false");
+    const hintEl = $("cosmosHint");
+    if (hintEl) hintEl.textContent = is3d ? tr.cosmosHint3d : tr.cosmosHint;
   }
 
   /* ==================== 60FPS PHYSICS + HI-DPI CANVAS RENDERER ==================== */
@@ -3455,27 +3795,49 @@
       const cStr = graphSim.centerForce;
       const repStr = graphSim.repelForce;
       const targetDist = graphSim.linkDist;
+      const is3d = state.mapDim === "3d";
+      const isStrata = is3d && state.map3dLayout === "strata";
 
-      // 1. Center gravity + subtle sector cohesion + orphan orbital containment
+      // 1. Center gravity + subtle sector cohesion + orphan orbital containment (+ 3D cortical strata)
       for (let i = 0; i < N; i++) {
         const n = activeNodes[i];
         if (n.birthScale < 1.0) n.birthScale = Math.min(1.0, n.birthScale + 0.09);
         if (n.fx != null) {
           n.x = n.fx;
           n.y = n.fy;
+          if (is3d && n.fz != null) n.z = n.fz;
           n.vx = 0;
           n.vy = 0;
+          n.vz = 0;
           continue;
         }
         const grav = n.degree === 0 ? cStr * 1.15 : cStr * 0.78;
-        n.vx -= n.x * grav * alpha;
-        n.vy -= n.y * grav * alpha;
-
-        // Soft sector bias so branch constellations stay readable
-        const sec = SECTOR_ANGLE[n.group] || 0;
-        const idealR = n.degree === 0 ? 210 : 75;
-        n.vx += (Math.cos(sec) * idealR - n.x) * 0.0035 * alpha;
-        n.vy += (Math.sin(sec) * idealR - n.y) * 0.0035 * alpha;
+        if (is3d) {
+          n.vx -= n.x * grav * alpha;
+          n.vz -= n.z * grav * alpha;
+          if (isStrata) {
+            const ty = STRATA_Y[n.group] || 0;
+            n.vy += (ty - n.y) * 0.14 * Math.max(0.25, alpha);
+            const sec = SECTOR_ANGLE[n.group] || 0;
+            const idealR = n.degree === 0 ? 215 : 88;
+            n.vx += (Math.cos(sec) * idealR - n.x) * 0.004 * alpha;
+            n.vz += (Math.sin(sec) * idealR - n.z) * 0.004 * alpha;
+          } else {
+            n.vy -= n.y * grav * alpha;
+            const svec = SECTOR_VEC3[n.group] || [0, 0, 1];
+            const idealR = n.degree === 0 ? 225 : 92;
+            n.vx += (svec[0] * idealR - n.x) * 0.0042 * alpha;
+            n.vy += (svec[1] * idealR - n.y) * 0.0042 * alpha;
+            n.vz += (svec[2] * idealR - n.z) * 0.0042 * alpha;
+          }
+        } else {
+          n.vx -= n.x * grav * alpha;
+          n.vy -= n.y * grav * alpha;
+          const sec = SECTOR_ANGLE[n.group] || 0;
+          const idealR = n.degree === 0 ? 210 : 75;
+          n.vx += (Math.cos(sec) * idealR - n.x) * 0.0035 * alpha;
+          n.vy += (Math.sin(sec) * idealR - n.y) * 0.0035 * alpha;
+        }
       }
 
       // 2. Pairwise Coulomb repulsion + gentle hard-body collision separation
@@ -3486,25 +3848,30 @@
           const b = activeNodes[j];
           let dx = b.x - a.x;
           let dy = b.y - a.y;
-          let d2 = dx * dx + dy * dy;
-          if (d2 > 140000) continue;
+          let dz = is3d ? (b.z - a.z) : 0;
+          let d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 > (is3d ? 185000 : 140000)) continue;
           if (d2 < 36) {
             dx = (Math.random() - 0.5) * 6 + dx;
             dy = (Math.random() - 0.5) * 6 + dy;
-            d2 = Math.max(36, dx * dx + dy * dy);
+            if (is3d) dz = (Math.random() - 0.5) * 6 + dz;
+            d2 = Math.max(36, dx * dx + dy * dy + dz * dz);
           }
           const dist = Math.sqrt(d2);
-          const force = (repStr * stride * alpha) / Math.max(180, d2);
+          const repScale = is3d ? 1.48 : 1.0;
+          const force = (repStr * repScale * stride * alpha) / Math.max(180, d2);
           let fx = dx * force;
           let fy = dy * force;
-          const minSep = a.r + b.r + 18;
+          let fz = is3d ? dz * force : 0;
+          const minSep = a.r + b.r + (is3d ? 22 : 18);
           if (dist < minSep) {
             const push = ((minSep - dist) / dist) * 0.38;
             fx += dx * push;
             fy += dy * push;
+            if (is3d) fz += dz * push;
           }
-          if (a.fx == null) { a.vx -= fx; a.vy -= fy; }
-          if (b.fx == null) { b.vx += fx; b.vy += fy; }
+          if (a.fx == null) { a.vx -= fx; a.vy -= fy; if (is3d) a.vz -= fz; }
+          if (b.fx == null) { b.vx += fx; b.vy += fy; if (is3d) b.vz += fz; }
         }
       }
 
@@ -3521,16 +3888,18 @@
         const d = e.target;
         const dx = d.x - s.x;
         const dy = d.y - s.y;
-        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-        const strong = e.kind === "explicit" || e.kind === "hebbian" || e.kind === "antibody";
-        const rest = strong ? targetDist * 0.88 : targetDist * 1.22;
+        const dz = is3d ? (d.z - s.z) : 0;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+        const c = typeof e.closeness === "number" ? e.closeness : 0.25;
+        const rest = targetDist * (is3d ? 1.32 - 0.68 * c : 1.28 - 0.72 * c);
         const degNorm = 1 / Math.sqrt(Math.max(1, Math.min(s.degree || 1, d.degree || 1)));
-        const k = (strong ? 0.068 : 0.032) * degNorm;
+        const k = (0.024 + 0.092 * c * c) * degNorm;
         const pull = ((dist - rest) / dist) * k * Math.max(0.18, alpha);
         const px = dx * pull;
-        const py = dy * pull;
-        if (s.fx == null) { s.vx += px; s.vy += py; }
-        if (d.fx == null) { d.vx -= px; d.vy -= py; }
+        const py = dy * pull * (isStrata ? 0.22 : 1.0);
+        const pz = is3d ? dz * pull : 0;
+        if (s.fx == null) { s.vx += px; s.vy += py; if (is3d) s.vz += pz; }
+        if (d.fx == null) { d.vx -= px; d.vy -= py; if (is3d) d.vz -= pz; }
       }
 
       // 4. Integrate velocities with silky damping
@@ -3539,13 +3908,17 @@
         if (n.fx != null) continue;
         n.vx *= 0.77;
         n.vy *= 0.77;
+        n.vz *= 0.77;
         const maxV = 18;
         if (n.vx > maxV) n.vx = maxV;
         if (n.vx < -maxV) n.vx = -maxV;
         if (n.vy > maxV) n.vy = maxV;
         if (n.vy < -maxV) n.vy = -maxV;
+        if (n.vz > maxV) n.vz = maxV;
+        if (n.vz < -maxV) n.vz = -maxV;
         n.x += n.vx;
         n.y += n.vy;
+        if (is3d) n.z += n.vz;
       }
 
       const floorAlpha = graphSim.draggingNode ? 0.35 : 0.003;
@@ -3633,8 +4006,9 @@
       for (let i = 0; i < nbrs.length; i++) focusNeighbors.add(nbrs[i].other.uri);
     }
 
-    // 2. Draw Synapses & Antibody Filaments
+    // 2. Draw Synapses & Antibody Filaments (continuous closeness -> width, opacity & bond style)
     const edges = graphSim.edges;
+    const focusedEdgeBadges = [];
     for (let i = 0; i < edges.length; i++) {
       const e = edges[i];
       if (graphSim.timelapse.active) {
@@ -3645,28 +4019,86 @@
       const isFocusedEdge = focusUri && (e.source.uri === focusUri || e.target.uri === focusUri);
       const isDimmed = focusUri && !isFocusedEdge && e.energy < 0.08;
 
+      const c = typeof e.closeness === "number" ? e.closeness : 0.25;
       const isAb = e.kind === "antibody";
-      const isHeb = e.kind === "hebbian" || e.kind === "explicit";
-      let alpha = isDimmed ? 0.045 : (isFocusedEdge ? 0.86 : (isAb || isHeb ? 0.34 : 0.17));
-      alpha = Math.min(0.98, alpha + e.energy * 0.68);
+      const isExp = e.kind === "explicit";
+      const isHeb = e.kind === "hebbian";
+      const isFadingHeb = isHeb && ((e.days_left != null && e.days_left <= 4.5) || e.weight < 0.45);
+
+      let alpha;
+      if (isDimmed) {
+        alpha = 0.04;
+      } else if (isFocusedEdge) {
+        alpha = Math.min(0.96, 0.54 + 0.42 * c);
+      } else {
+        alpha = 0.11 + 0.50 * Math.pow(c, 1.2);
+      }
+      alpha = Math.min(0.98, alpha + e.energy * 0.65);
 
       ctx.beginPath();
       ctx.moveTo(e.source.x, e.source.y);
       ctx.lineTo(e.target.x, e.target.y);
+      if (isFadingHeb) {
+        ctx.setLineDash([4 / Math.pow(graphSim.camScale, 0.35), 4 / Math.pow(graphSim.camScale, 0.35)]);
+      }
 
       if (isAb) {
         ctx.strokeStyle = dark ? `rgba(251, 191, 36, ${alpha})` : `rgba(217, 119, 6, ${alpha})`;
+      } else if (isExp) {
+        ctx.strokeStyle = dark ? `rgba(167, 139, 250, ${alpha})` : `rgba(124, 58, 237, ${alpha})`;
+      } else if (isHeb && (e.energy > 0.12 || isFocusedEdge || c >= 0.45)) {
+        ctx.strokeStyle = dark ? `rgba(147, 118, 248, ${alpha})` : `rgba(139, 92, 246, ${alpha})`;
       } else if (e.energy > 0.12 || isFocusedEdge) {
-        ctx.strokeStyle = isHeb
-          ? (dark ? `rgba(167, 139, 250, ${alpha})` : `rgba(124, 58, 237, ${alpha})`)
-          : (dark ? `rgba(96, 165, 250, ${alpha})` : `rgba(37, 99, 235, ${alpha})`);
+        ctx.strokeStyle = dark ? `rgba(96, 165, 250, ${alpha})` : `rgba(37, 99, 235, ${alpha})`;
       } else {
         ctx.strokeStyle = dark ? `rgba(165, 180, 208, ${alpha})` : `rgba(60, 68, 82, ${alpha})`;
       }
 
-      const baseW = isFocusedEdge ? 1.85 : (isAb || isHeb ? 1.25 : 0.85);
+      const baseW = (isFocusedEdge ? 1.05 : 0.65) + 2.35 * Math.pow(c, 1.35);
       ctx.lineWidth = (baseW + e.energy * 1.65) / Math.pow(graphSim.camScale, 0.35);
       ctx.stroke();
+      if (isFadingHeb) ctx.setLineDash([]);
+
+      if (isFocusedEdge && graphSim.camScale >= 0.8 && (e.coactivations >= 2 || isExp)) {
+        focusedEdgeBadges.push(e);
+      }
+    }
+
+    // 2b. Compact midpoint closeness badges on top strongest edges incident to focused star
+    if (focusedEdgeBadges.length > 0) {
+      focusedEdgeBadges.sort((a, b) => (b.closeness - a.closeness) || (b.coactivations - a.coactivations));
+      const invEdgeScale = 1 / Math.pow(graphSim.camScale, 0.42);
+      const badgeFontPx = Math.max(8.5, Math.min(11.0, 9.5 * invEdgeScale));
+      ctx.font = `600 ${badgeFontPx.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const topBadges = focusedEdgeBadges.slice(0, 6);
+      for (let i = 0; i < topBadges.length; i++) {
+        const e = topBadges[i];
+        const dist = Math.hypot(e.target.x - e.source.x, e.target.y - e.source.y);
+        if (dist < 42 * invEdgeScale) continue;
+        const mx = (e.source.x + e.target.x) * 0.5;
+        const my = (e.source.y + e.target.y) * 0.5;
+        const txt = e.kind === "explicit"
+          ? (e.coactivations > 0 ? `✦ ×${e.coactivations}` : "✦")
+          : `×${e.coactivations}`;
+        const tw = ctx.measureText(txt).width;
+        const pw = tw + 8 * invEdgeScale;
+        const ph = badgeFontPx + 4 * invEdgeScale;
+        ctx.fillStyle = dark ? "rgba(18, 22, 34, 0.9)" : "rgba(255, 255, 255, 0.92)";
+        ctx.strokeStyle = e.kind === "explicit"
+          ? (dark ? "rgba(167, 139, 250, 0.72)" : "rgba(124, 58, 237, 0.55)")
+          : (dark ? "rgba(147, 118, 248, 0.52)" : "rgba(139, 92, 246, 0.42)");
+        ctx.lineWidth = 0.9 * invEdgeScale;
+        ctx.beginPath();
+        ctx.roundRect(mx - pw * 0.5, my - ph * 0.5, pw, ph, 4 * invEdgeScale);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = e.kind === "explicit"
+          ? (dark ? "#ddd6fe" : "#6d28d9")
+          : (dark ? "#c4b5fd" : "#7c3aed");
+        ctx.fillText(txt, mx, my + 0.4 * invEdgeScale);
+      }
     }
 
     // 3. Draw Traveling Neural Action-Potential Comet Bolts
@@ -3866,6 +4298,1216 @@
     ctx.restore();
   }
 
+  /* ==================== THREE.JS 3D WEBGL CORTICAL CONSTELLATION ENGINE ==================== */
+  const cosmos3D = {
+    ready: false,
+    failed: false,
+    renderer: null,
+    scene: null,
+    camera: null,
+    controls: null,
+    hemiLight: null,
+    keyLight: null,
+    rimLight: null,
+    ambLight: null,
+    dustPoints: null,
+    strataGroup: null,
+    strataMats: [],
+    nodeInst: null,
+    nodeCap: 0,
+    fadingInst: null,
+    fadingCap: 0,
+    edgeDim: null,
+    edgeBase: null,
+    edgeBaseCap: 0,
+    edgeEmph: null,
+    edgeEmphCap: 0,
+    boltLines: null,
+    boltHeadInst: null,
+    boltCap: 256,
+    haloTexture: null,
+    haloPool: [],
+    ripplePool: [],
+    reticleGroup: null,
+    reticleRingA: null,
+    reticleRingB: null,
+    camTarget: null,
+    dragPlane: null,
+    raycaster: null,
+    tmpV: null,
+    tmpV2: null,
+    tmpMat: null,
+    tmpQuat: null,
+    tmpScale: null,
+    tmpColor: null,
+    tmpColor2: null,
+    bgColor: null,
+    whiteColor: null,
+    interactionsBound: false,
+    pointerDownX: 0,
+    pointerDownY: 0,
+    draggingNode: null,
+    movedDuringDrag: false,
+
+    createHaloTexture() {
+      const c = document.createElement("canvas");
+      c.width = 128;
+      c.height = 128;
+      const g = c.getContext("2d");
+      const grad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+      grad.addColorStop(0.0, "rgba(255,255,255,0.96)");
+      grad.addColorStop(0.28, "rgba(255,255,255,0.52)");
+      grad.addColorStop(0.62, "rgba(255,255,255,0.14)");
+      grad.addColorStop(1.0, "rgba(255,255,255,0.0)");
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 128, 128);
+      const tex = new window.ORGANON_THREE.CanvasTexture(c);
+      tex.needsUpdate = true;
+      return tex;
+    },
+
+    init() {
+      if (this.ready) return true;
+      if (this.failed || typeof window.ORGANON_THREE === "undefined") return false;
+      const canvas = $("cosmosCanvas3d");
+      if (!canvas) return false;
+      const T = window.ORGANON_THREE;
+      try {
+        const renderer = new T.WebGLRenderer({
+          canvas,
+          antialias: true,
+          alpha: true,
+          powerPreference: "high-performance"
+        });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setSize(Math.max(100, graphSim.width), Math.max(100, graphSim.height), false);
+        renderer.setClearColor(0x000000, 0);
+        renderer.outputColorSpace = T.SRGBColorSpace;
+        renderer.toneMapping = T.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.06;
+
+        canvas.addEventListener("webglcontextlost", (ev) => {
+          ev.preventDefault();
+          this.failed = true;
+          state.webglAvailable = false;
+          setMapDim("2d", false);
+          showToast(t().webglFallback);
+        });
+
+        const scene = new T.Scene();
+        const camera = new T.PerspectiveCamera(44, Math.max(1, graphSim.width) / Math.max(1, graphSim.height), 2, 4600);
+        camera.position.set(0, 118, 490);
+
+        const controls = new T.OrbitControls(camera, canvas);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.075;
+        controls.rotateSpeed = 0.72;
+        controls.zoomSpeed = 0.96;
+        controls.panSpeed = 0.82;
+        controls.minDistance = 68;
+        controls.maxDistance = 1750;
+        controls.autoRotate = Boolean(state.autoRotate3d);
+        controls.autoRotateSpeed = 0.55;
+        controls.addEventListener("start", () => {
+          this.camTarget = null;
+        });
+
+        const ambLight = new T.AmbientLight(0x94a3b8, 0.45);
+        const hemiLight = new T.HemisphereLight(0xdbeafe, 0x1e293b, 1.15);
+        const keyLight = new T.DirectionalLight(0xffffff, 1.25);
+        keyLight.position.set(280, 360, 340);
+        const rimLight = new T.DirectionalLight(0x93c5fd, 0.65);
+        rimLight.position.set(-280, -140, -280);
+        scene.add(ambLight, hemiLight, keyLight, rimLight);
+
+        // Subtle distant parallax dust (visible in dark theme only)
+        const dustCount = 200;
+        const dustPos = new Float32Array(dustCount * 3);
+        for (let i = 0; i < dustCount; i++) {
+          const u = (i * 0.6180339887) % 1;
+          const v = ((i * 0.3819660113) + 0.17) % 1;
+          const theta = u * Math.PI * 2;
+          const phi = Math.acos(2 * v - 1);
+          const rad = 760 + (i % 19) * 32;
+          dustPos[i * 3] = rad * Math.sin(phi) * Math.cos(theta);
+          dustPos[i * 3 + 1] = rad * Math.cos(phi);
+          dustPos[i * 3 + 2] = rad * Math.sin(phi) * Math.sin(theta);
+        }
+        const dustGeom = new T.BufferGeometry();
+        dustGeom.setAttribute("position", new T.Float32BufferAttribute(dustPos, 3));
+        const haloTex = this.createHaloTexture();
+        const dustMat = new T.PointsMaterial({
+          color: 0x94a3b8,
+          size: 5.5,
+          map: haloTex,
+          transparent: true,
+          opacity: 0.30,
+          depthWrite: false,
+          blending: T.AdditiveBlending
+        });
+        const dustPoints = new T.Points(dustGeom, dustMat);
+        scene.add(dustPoints);
+
+        // Cortical 3-tier Strata guide rings (visible only in Strata layout)
+        const strataGroup = new T.Group();
+        const strataMats = [];
+        const tierSpecs = [
+          { y: 112, r: 248, colDark: 0xa78bfa, colLight: 0x7c3aed },
+          { y: 0, r: 256, colDark: 0x60a5fa, colLight: 0x2563eb },
+          { y: -112, r: 248, colDark: 0x34d399, colLight: 0x15803d }
+        ];
+        const segs = 96;
+        tierSpecs.forEach((sp) => {
+          [sp.r, sp.r * 0.54].forEach((ringR, rIdx) => {
+            const pts = new Float32Array(segs * 3);
+            for (let k = 0; k < segs; k++) {
+              const a = (k / segs) * Math.PI * 2;
+              pts[k * 3] = Math.cos(a) * ringR;
+              pts[k * 3 + 1] = sp.y;
+              pts[k * 3 + 2] = Math.sin(a) * ringR;
+            }
+            const rg = new T.BufferGeometry();
+            rg.setAttribute("position", new T.Float32BufferAttribute(pts, 3));
+            const rm = new T.LineBasicMaterial({
+              color: sp.colDark,
+              transparent: true,
+              opacity: rIdx === 0 ? 0.28 : 0.13,
+              depthWrite: false
+            });
+            rm.userData = { colDark: sp.colDark, colLight: sp.colLight, baseOp: rIdx === 0 ? 0.28 : 0.13 };
+            strataMats.push(rm);
+            strataGroup.add(new T.LineLoop(rg, rm));
+          });
+        });
+        // 4 subtle vertical cortical pillars at compass cardinal points
+        const pillarPos = new Float32Array(4 * 2 * 3);
+        for (let k = 0; k < 4; k++) {
+          const a = (k / 4) * Math.PI * 2;
+          const px = Math.cos(a) * 248;
+          const pz = Math.sin(a) * 248;
+          pillarPos[k * 6] = px; pillarPos[k * 6 + 1] = -112; pillarPos[k * 6 + 2] = pz;
+          pillarPos[k * 6 + 3] = px; pillarPos[k * 6 + 4] = 112; pillarPos[k * 6 + 5] = pz;
+        }
+        const pillarGeom = new T.BufferGeometry();
+        pillarGeom.setAttribute("position", new T.Float32BufferAttribute(pillarPos, 3));
+        const pillarMat = new T.LineBasicMaterial({
+          color: 0x64748b,
+          transparent: true,
+          opacity: 0.14,
+          depthWrite: false
+        });
+        pillarMat.userData = { colDark: 0x64748b, colLight: 0x94a3b8, baseOp: 0.14 };
+        strataMats.push(pillarMat);
+        strataGroup.add(new T.LineSegments(pillarGeom, pillarMat));
+        strataGroup.visible = state.map3dLayout === "strata";
+        scene.add(strataGroup);
+
+        // Selected / Spotlight orbital reticle
+        const reticleGroup = new T.Group();
+        const retGeom = new T.TorusGeometry(1, 0.042, 8, 56);
+        const retMatA = new T.MeshBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.88, depthWrite: false });
+        const retMatB = new T.MeshBasicMaterial({ color: 0xa78bfa, transparent: true, opacity: 0.62, depthWrite: false });
+        const retA = new T.Mesh(retGeom, retMatA);
+        const retB = new T.Mesh(retGeom, retMatB);
+        retA.rotation.x = Math.PI * 0.34;
+        retB.rotation.set(-Math.PI * 0.28, Math.PI * 0.42, 0);
+        reticleGroup.add(retA, retB);
+        reticleGroup.visible = false;
+        scene.add(reticleGroup);
+
+        // Excitation halo sprite pool (48 max simultaneous glows)
+        const haloPool = [];
+        for (let i = 0; i < 48; i++) {
+          const sm = new T.SpriteMaterial({
+            map: haloTex,
+            color: 0x60a5fa,
+            transparent: true,
+            opacity: 0,
+            depthWrite: false,
+            blending: T.AdditiveBlending
+          });
+          const sp = new T.Sprite(sm);
+          sp.visible = false;
+          scene.add(sp);
+          haloPool.push(sp);
+        }
+
+        // Somatic shockwave ring pool (36 max simultaneous expanding rings)
+        const ripplePool = [];
+        const rippleGeom = new T.RingGeometry(0.86, 1.0, 40);
+        for (let i = 0; i < 36; i++) {
+          const rm = new T.MeshBasicMaterial({
+            color: 0x60a5fa,
+            transparent: true,
+            opacity: 0,
+            side: T.DoubleSide,
+            depthWrite: false,
+            blending: T.AdditiveBlending
+          });
+          const mesh = new T.Mesh(rippleGeom, rm);
+          mesh.visible = false;
+          scene.add(mesh);
+          ripplePool.push(mesh);
+        }
+
+        // 3D Action-Potential Bolt Trails & Spark Heads
+        const boltSegs = this.boltCap * 4;
+        const boltPos = new Float32Array(boltSegs * 2 * 3);
+        const boltCol = new Float32Array(boltSegs * 2 * 3);
+        const boltGeom = new T.BufferGeometry();
+        const bpAttr = new T.Float32BufferAttribute(boltPos, 3);
+        const bcAttr = new T.Float32BufferAttribute(boltCol, 3);
+        bpAttr.setUsage(T.DynamicDrawUsage);
+        bcAttr.setUsage(T.DynamicDrawUsage);
+        boltGeom.setAttribute("position", bpAttr);
+        boltGeom.setAttribute("color", bcAttr);
+        boltGeom.setDrawRange(0, 0);
+        const boltMat = new T.LineBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.96,
+          depthWrite: false,
+          blending: T.AdditiveBlending
+        });
+        const boltLines = new T.LineSegments(boltGeom, boltMat);
+        boltLines.frustumCulled = false;
+        scene.add(boltLines);
+
+        const boltHeadInst = new T.InstancedMesh(
+          new T.SphereGeometry(1, 12, 10),
+          new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.98 }),
+          this.boltCap
+        );
+        boltHeadInst.count = 0;
+        boltHeadInst.frustumCulled = false;
+        scene.add(boltHeadInst);
+
+        this.renderer = renderer;
+        this.scene = scene;
+        this.camera = camera;
+        this.controls = controls;
+        this.ambLight = ambLight;
+        this.hemiLight = hemiLight;
+        this.keyLight = keyLight;
+        this.rimLight = rimLight;
+        this.dustPoints = dustPoints;
+        this.strataGroup = strataGroup;
+        this.strataMats = strataMats;
+        this.haloTexture = haloTex;
+        this.haloPool = haloPool;
+        this.ripplePool = ripplePool;
+        this.reticleGroup = reticleGroup;
+        this.reticleRingA = retA;
+        this.reticleRingB = retB;
+        this.boltLines = boltLines;
+        this.boltHeadInst = boltHeadInst;
+        this.dragPlane = new T.Plane();
+        this.raycaster = new T.Raycaster();
+        this.tmpV = new T.Vector3();
+        this.tmpV2 = new T.Vector3();
+        this.tmpMat = new T.Matrix4();
+        this.tmpQuat = new T.Quaternion();
+        this.tmpScale = new T.Vector3();
+        this.tmpColor = new T.Color();
+        this.tmpColor2 = new T.Color();
+        this.bgColor = new T.Color();
+        this.whiteColor = new T.Color(0xffffff);
+
+        this.ensureNodeBuffers(256);
+        this.ensureEdgeBuffers(1024);
+        this.ready = true;
+        this.syncTheme();
+        this.bindInteractions();
+        return true;
+      } catch (_) {
+        this.failed = true;
+        state.webglAvailable = false;
+        return false;
+      }
+    },
+
+    ensureNodeBuffers(needed) {
+      if (needed <= this.nodeCap && this.nodeInst) return;
+      const T = window.ORGANON_THREE;
+      const cap = Math.max(128, Math.ceil(needed * 1.4));
+      if (this.nodeInst) {
+        this.scene.remove(this.nodeInst);
+        this.nodeInst.geometry.dispose();
+        this.nodeInst.material.dispose();
+      }
+      if (this.fadingInst) {
+        this.scene.remove(this.fadingInst);
+        this.fadingInst.geometry.dispose();
+        this.fadingInst.material.dispose();
+      }
+      const sphereGeom = new T.SphereGeometry(1, 24, 16);
+      const sphereMat = new T.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.28,
+        metalness: 0.14
+      });
+      const inst = new T.InstancedMesh(sphereGeom, sphereMat, cap);
+      inst.count = 0;
+      inst.frustumCulled = false;
+      this.scene.add(inst);
+      this.nodeInst = inst;
+      this.nodeCap = cap;
+
+      const fadeGeom = new T.TorusGeometry(1.48, 0.085, 8, 28);
+      const fadeMat = new T.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false
+      });
+      const fInst = new T.InstancedMesh(fadeGeom, fadeMat, cap);
+      fInst.count = 0;
+      fInst.frustumCulled = false;
+      this.scene.add(fInst);
+      this.fadingInst = fInst;
+      this.fadingCap = cap;
+    },
+
+    ensureEdgeBuffers(neededSegments) {
+      if (neededSegments <= this.edgeBaseCap && this.edgeBase) return;
+      const T = window.ORGANON_THREE;
+      const cap = Math.max(512, Math.ceil(neededSegments * 1.5));
+      const makePass = (prev, additive, opacity) => {
+        if (prev) {
+          this.scene.remove(prev);
+          prev.geometry.dispose();
+          prev.material.dispose();
+        }
+        const geom = new T.BufferGeometry();
+        const pos = new T.Float32BufferAttribute(new Float32Array(cap * 2 * 3), 3);
+        const col = new T.Float32BufferAttribute(new Float32Array(cap * 2 * 3), 3);
+        pos.setUsage(T.DynamicDrawUsage);
+        col.setUsage(T.DynamicDrawUsage);
+        geom.setAttribute("position", pos);
+        geom.setAttribute("color", col);
+        geom.setDrawRange(0, 0);
+        const mat = new T.LineBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity,
+          depthWrite: false,
+          blending: additive ? T.AdditiveBlending : T.NormalBlending
+        });
+        const ls = new T.LineSegments(geom, mat);
+        ls.frustumCulled = false;
+        this.scene.add(ls);
+        return ls;
+      };
+      const dark = isDarkTheme();
+      this.edgeDim = makePass(this.edgeDim, false, dark ? 0.12 : 0.13);
+      this.edgeBase = makePass(this.edgeBase, false, dark ? 0.34 : 0.30);
+      this.edgeEmph = makePass(this.edgeEmph, dark, dark ? 0.88 : 0.82);
+      this.edgeBaseCap = cap;
+      this.edgeEmphCap = cap;
+    },
+
+    syncTheme() {
+      if (!this.ready) return;
+      const T = window.ORGANON_THREE;
+      const dark = isDarkTheme();
+      const fogHex = dark ? 0x0b0e15 : 0xf3f0e8;
+      this.bgColor.setHex(fogHex);
+      this.scene.fog = new T.FogExp2(fogHex, dark ? 0.00056 : 0.00044);
+
+      if (dark) {
+        this.ambLight.color.setHex(0x94a3b8);
+        this.ambLight.intensity = 0.48;
+        this.hemiLight.color.setHex(0xe0ecff);
+        this.hemiLight.groundColor.setHex(0x162033);
+        this.hemiLight.intensity = 1.15;
+        this.keyLight.color.setHex(0xffffff);
+        this.keyLight.intensity = 1.28;
+        this.rimLight.color.setHex(0x93c5fd);
+        this.rimLight.intensity = 0.72;
+      } else {
+        this.ambLight.color.setHex(0xf8fafc);
+        this.ambLight.intensity = 0.62;
+        this.hemiLight.color.setHex(0xffffff);
+        this.hemiLight.groundColor.setHex(0xd6d1c4);
+        this.hemiLight.intensity = 1.32;
+        this.keyLight.color.setHex(0xfffaf0);
+        this.keyLight.intensity = 1.25;
+        this.rimLight.color.setHex(0x94a3b8);
+        this.rimLight.intensity = 0.45;
+      }
+
+      if (this.dustPoints) this.dustPoints.visible = dark;
+      if (this.edgeDim) {
+        this.edgeDim.material.opacity = dark ? 0.12 : 0.13;
+        this.edgeDim.material.needsUpdate = true;
+      }
+      if (this.edgeBase) {
+        this.edgeBase.material.opacity = dark ? 0.34 : 0.30;
+        this.edgeBase.material.needsUpdate = true;
+      }
+      if (this.edgeEmph) {
+        this.edgeEmph.material.blending = dark ? T.AdditiveBlending : T.NormalBlending;
+        this.edgeEmph.material.opacity = dark ? 0.88 : 0.82;
+        this.edgeEmph.material.needsUpdate = true;
+      }
+      if (this.boltLines) {
+        this.boltLines.material.blending = dark ? T.AdditiveBlending : T.NormalBlending;
+        this.boltLines.material.needsUpdate = true;
+      }
+      this.haloPool.forEach((sp) => {
+        sp.material.blending = dark ? T.AdditiveBlending : T.NormalBlending;
+        sp.material.needsUpdate = true;
+      });
+      this.ripplePool.forEach((m) => {
+        m.material.blending = dark ? T.AdditiveBlending : T.NormalBlending;
+        m.material.needsUpdate = true;
+      });
+      this.strataMats.forEach((m) => {
+        m.color.setHex(dark ? m.userData.colDark : m.userData.colLight);
+        m.opacity = dark ? m.userData.baseOp : m.userData.baseOp * 0.85;
+        m.needsUpdate = true;
+      });
+      if (this.reticleRingA) this.reticleRingA.material.color.setHex(dark ? 0x93c5fd : 0x2563eb);
+      if (this.reticleRingB) this.reticleRingB.material.color.setHex(dark ? 0xa78bfa : 0x7c3aed);
+    },
+
+    resize(w, h, dpr) {
+      if (!this.ready) return;
+      this.renderer.setPixelRatio(dpr);
+      this.renderer.setSize(Math.max(60, w), Math.max(60, h), false);
+      this.camera.aspect = Math.max(1, w) / Math.max(1, h);
+      this.camera.updateProjectionMatrix();
+    },
+
+    setAutoRotate(on) {
+      if (this.controls) this.controls.autoRotate = Boolean(on);
+    },
+
+    fitCamera(nodeCount, animate = true) {
+      if (!this.ready) return;
+      const T = window.ORGANON_THREE;
+      const count = nodeCount || graphSim.nodes.length || 20;
+      const isStrata = state.map3dLayout === "strata";
+      let dist = count > 220 ? 790 : (count > 120 ? 660 : (count > 50 ? 540 : (count <= 20 ? 390 : 470)));
+      if (isStrata) dist = Math.max(dist, 620);
+      const pos = isStrata
+        ? new T.Vector3(dist * 0.24, dist * 0.30, dist * 0.96)
+        : new T.Vector3(dist * 0.16, dist * 0.20, dist);
+      const tgt = new T.Vector3(0, 0, 0);
+      if (animate) {
+        this.camTarget = { pos, target: tgt };
+      } else {
+        this.camTarget = null;
+        this.camera.position.copy(pos);
+        this.controls.target.copy(tgt);
+        this.controls.update();
+      }
+    },
+
+    centerOnNode(node) {
+      if (!this.ready || !node) return;
+      const T = window.ORGANON_THREE;
+      const tgt = new T.Vector3(node.x, node.y, node.z || 0);
+      const viewDir = this.camera.position.clone().sub(this.controls.target);
+      if (viewDir.lengthSq() < 1) viewDir.set(0, 0.3, 1);
+      viewDir.normalize();
+      const desiredDist = Math.min(260, Math.max(155, this.camera.position.distanceTo(this.controls.target) * 0.62));
+      const pos = tgt.clone().addScaledVector(viewDir, desiredDist);
+      this.camTarget = { pos, target: tgt };
+    },
+
+    hitTest(sx, sy) {
+      if (!this.ready) return null;
+      const w = graphSim.width;
+      const h = graphSim.height;
+      const fovRad = (this.camera.fov * Math.PI) / 180;
+      const focalPx = (h * 0.5) / Math.tan(fovRad * 0.5);
+      let best = null;
+      let bestZ = Infinity;
+      const nodes = graphSim.nodes;
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (graphSim.timelapse.active && !graphSim.timelapse.revealedSet.has(n.uri)) continue;
+        this.tmpV.set(n.x, n.y, n.z || 0);
+        const camDist = this.camera.position.distanceTo(this.tmpV);
+        this.tmpV.project(this.camera);
+        if (this.tmpV.z < -1 || this.tmpV.z > 1) continue;
+        const px = (this.tmpV.x * 0.5 + 0.5) * w;
+        const py = (-this.tmpV.y * 0.5 + 0.5) * h;
+        const screenR = ((n.r * n.birthScale * 1.15) * focalPx) / Math.max(10, camDist);
+        const hitR = Math.max(11, screenR + 7);
+        const dx = sx - px;
+        const dy = sy - py;
+        if (dx * dx + dy * dy <= hitR * hitR && this.tmpV.z < bestZ) {
+          bestZ = this.tmpV.z;
+          best = n;
+        }
+      }
+      return best;
+    },
+
+    bindInteractions() {
+      if (this.interactionsBound) return;
+      const canvas = $("cosmosCanvas3d");
+      if (!canvas) return;
+      this.interactionsBound = true;
+      const T = window.ORGANON_THREE;
+
+      canvas.addEventListener("pointerdown", (ev) => {
+        if (state.mapDim !== "3d") return;
+        const rect = canvas.getBoundingClientRect();
+        const sx = ev.clientX - rect.left;
+        const sy = ev.clientY - rect.top;
+        this.pointerDownX = sx;
+        this.pointerDownY = sy;
+        this.movedDuringDrag = false;
+        $("forcesPopover").classList.remove("open");
+
+        if (ev.button === 0) {
+          const hit = this.hitTest(sx, sy);
+          if (hit) {
+            this.draggingNode = hit;
+            this.camTarget = null;
+            this.controls.enabled = false;
+            hit.fx = hit.x;
+            hit.fy = hit.y;
+            hit.fz = hit.z || 0;
+            this.tmpV.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+            this.tmpV2.set(hit.x, hit.y, hit.z || 0);
+            this.dragPlane.setFromNormalAndCoplanarPoint(this.tmpV, this.tmpV2);
+            graphSim.draggingNode = hit;
+            graphSim.alpha = Math.max(graphSim.alpha, 0.52);
+            canvas.classList.add("dragging");
+            canvas.setPointerCapture(ev.pointerId);
+            ev.stopImmediatePropagation();
+          }
+        }
+      }, true);
+
+      canvas.addEventListener("pointermove", (ev) => {
+        if (state.mapDim !== "3d") return;
+        const rect = canvas.getBoundingClientRect();
+        const sx = ev.clientX - rect.left;
+        const sy = ev.clientY - rect.top;
+
+        if (this.draggingNode) {
+          if (Math.hypot(sx - this.pointerDownX, sy - this.pointerDownY) > 3.5) {
+            this.movedDuringDrag = true;
+          }
+          const ndc = new T.Vector2((sx / graphSim.width) * 2 - 1, -(sy / graphSim.height) * 2 + 1);
+          this.raycaster.setFromCamera(ndc, this.camera);
+          if (this.raycaster.ray.intersectPlane(this.dragPlane, this.tmpV)) {
+            this.draggingNode.fx = this.tmpV.x;
+            this.draggingNode.fy = this.tmpV.y;
+            this.draggingNode.fz = this.tmpV.z;
+            graphSim.alpha = Math.max(graphSim.alpha, 0.45);
+          }
+          return;
+        }
+
+        if (ev.buttons > 0) {
+          if (Math.hypot(sx - this.pointerDownX, sy - this.pointerDownY) > 4) {
+            this.movedDuringDrag = true;
+          }
+          return;
+        }
+
+        const hit = this.hitTest(sx, sy);
+        const nextHover = hit ? hit.uri : "";
+        if (nextHover !== state.hoveredMapUri) {
+          state.hoveredMapUri = nextHover;
+          canvas.classList.toggle("pointer", Boolean(hit));
+        }
+      });
+
+      const endPointer = (ev) => {
+        if (state.mapDim !== "3d") return;
+        const rect = canvas.getBoundingClientRect();
+        const sx = ev.clientX - rect.left;
+        const sy = ev.clientY - rect.top;
+        if (this.draggingNode) {
+          const clicked = this.draggingNode;
+          clicked.fx = null;
+          clicked.fy = null;
+          clicked.fz = null;
+          this.draggingNode = null;
+          graphSim.draggingNode = null;
+          this.controls.enabled = true;
+          canvas.classList.remove("dragging");
+          if (!this.movedDuringDrag) {
+            state.selectedMapUri = state.selectedMapUri === clicked.uri ? "" : clicked.uri;
+            syncStarInspectorCard();
+            fireNodeDischarge(clicked.uri, { cascade: true });
+          }
+          return;
+        }
+        if (ev.button === 0 && !this.movedDuringDrag && Math.hypot(sx - this.pointerDownX, sy - this.pointerDownY) <= 4) {
+          if (!this.hitTest(sx, sy)) {
+            state.selectedMapUri = "";
+            syncStarInspectorCard();
+          }
+        }
+      };
+
+      canvas.addEventListener("pointerup", endPointer);
+      canvas.addEventListener("pointercancel", endPointer);
+      canvas.addEventListener("pointerleave", () => {
+        if (!this.draggingNode) state.hoveredMapUri = "";
+      });
+      canvas.addEventListener("dblclick", (ev) => {
+        if (state.mapDim !== "3d") return;
+        const rect = canvas.getBoundingClientRect();
+        const hit = this.hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
+        if (hit) openDrawer(hit.uri);
+      });
+    },
+
+    render(now) {
+      if (!this.ready) return;
+      const dark = isDarkTheme();
+      const palette = dark ? GROUP_COLORS.dark : GROUP_COLORS.light;
+
+      // Smooth camera fly-to tween
+      if (this.camTarget) {
+        const ct = this.camTarget;
+        this.camera.position.lerp(ct.pos, 0.12);
+        this.controls.target.lerp(ct.target, 0.12);
+        if (this.camera.position.distanceTo(ct.pos) < 0.8 && this.controls.target.distanceTo(ct.target) < 0.8) {
+          this.camera.position.copy(ct.pos);
+          this.controls.target.copy(ct.target);
+          this.camTarget = null;
+        }
+      }
+      this.controls.update();
+
+      if (this.dustPoints && this.dustPoints.visible) {
+        this.dustPoints.rotation.y = now * 0.000018;
+      }
+      if (this.strataGroup) {
+        this.strataGroup.visible = state.map3dLayout === "strata";
+      }
+
+      const rawFocus = state.hoveredMapUri || state.selectedMapUri;
+      const focusUri = (rawFocus && graphSim.nodeByUri.has(rawFocus)) ? rawFocus : "";
+      const focusNeighbors = new Set();
+      if (focusUri) {
+        focusNeighbors.add(focusUri);
+        const nbrs = graphSim.adj.get(focusUri) || [];
+        for (let i = 0; i < nbrs.length; i++) focusNeighbors.add(nbrs[i].other.uri);
+      }
+
+      const nodes = graphSim.nodes;
+      const edges = graphSim.edges;
+      const replayDimActive = graphSim.replay.open && Boolean(graphSim.replay.activeUri);
+
+      // 1. Update Instanced Star Spheres, Fading Rings & Excitation Halos
+      this.ensureNodeBuffers(Math.max(1, nodes.length));
+      let nCount = 0;
+      let fCount = 0;
+      let haloIdx = 0;
+      let reticleNode = null;
+      const labelCandidates = [];
+      const camPos = this.camera.position;
+      const camDistOrigin = camPos.length();
+      const zoomFactor = 480 / Math.max(80, camDistOrigin);
+
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (graphSim.timelapse.active && !graphSim.timelapse.revealedSet.has(n.uri)) continue;
+
+        const inFocus = !focusUri || focusNeighbors.has(n.uri);
+        const isSelected = n.uri === state.selectedMapUri;
+        const isHovered = n.uri === state.hoveredMapUri;
+        const isReplaySpotlight = graphSim.replay.open && graphSim.replay.activeUri === n.uri;
+        const dimmed = (!inFocus && n.energy <= 0.12) || (replayDimActive && !isReplaySpotlight && !isSelected && !isHovered && n.energy <= 0.08);
+        const rad = n.r * n.birthScale * (isSelected || isReplaySpotlight ? 1.04 : (isHovered ? 0.96 : (dimmed ? 0.62 : 0.82)));
+
+        this.tmpV.set(n.x, n.y, n.z || 0);
+        this.tmpQuat.identity();
+        this.tmpScale.set(rad, rad, rad);
+        this.tmpMat.compose(this.tmpV, this.tmpQuat, this.tmpScale);
+        this.nodeInst.setMatrixAt(nCount, this.tmpMat);
+
+        const hex = palette[n.group] || palette.docs;
+        this.tmpColor.set(hex);
+        if (dimmed) {
+          this.tmpColor.lerp(this.bgColor, dark ? 0.78 : 0.72);
+        } else if (n.energy > 0.12) {
+          this.tmpColor.lerp(this.whiteColor, Math.min(0.88, n.energy * (dark ? 0.85 : 0.45)));
+        }
+        this.nodeInst.setColorAt(nCount, this.tmpColor);
+        nCount += 1;
+
+        if (n.status === "fading" && !dimmed) {
+          this.tmpScale.set(rad, rad, rad);
+          this.tmpMat.compose(this.tmpV, this.camera.quaternion, this.tmpScale);
+          this.fadingInst.setMatrixAt(fCount, this.tmpMat);
+          this.tmpColor2.set(hex);
+          this.fadingInst.setColorAt(fCount, this.tmpColor2);
+          fCount += 1;
+        }
+
+        if (isSelected || isReplaySpotlight) {
+          reticleNode = { n, rad };
+        }
+
+        const glowStrength = Math.max(
+          isSelected || isHovered || isReplaySpotlight ? 0.72 : 0,
+          n.energy,
+          (!dimmed && n.degree >= 7 && dark) ? 0.24 : 0
+        );
+        if (glowStrength > 0.06 && haloIdx < this.haloPool.length) {
+          const sp = this.haloPool[haloIdx++];
+          sp.visible = true;
+          sp.position.set(n.x, n.y, n.z || 0);
+          const hScale = rad * (3.6 + glowStrength * 3.4);
+          sp.scale.set(hScale, hScale, 1);
+          sp.material.color.set(hex);
+          if (n.energy > 0.55 && dark) sp.material.color.lerp(this.whiteColor, 0.35);
+          sp.material.opacity = Math.min(0.95, glowStrength * (dark ? 0.78 : 0.42));
+        }
+
+        const isKeyBranch = n.group === "rules" || n.group === "shields";
+        const wantsLabel =
+          isSelected ||
+          isHovered ||
+          isReplaySpotlight ||
+          n.energy > 0.28 ||
+          (focusUri && focusNeighbors.has(n.uri)) ||
+          (!focusUri && !replayDimActive && (
+            nodes.length <= 24 ||
+            (zoomFactor < 1.15 && (n.degree >= 6 || isKeyBranch)) ||
+            (zoomFactor >= 1.15 && zoomFactor < 1.75 && (n.degree >= 3 || isKeyBranch)) ||
+            zoomFactor >= 1.75
+          ));
+        if (wantsLabel && inFocus) {
+          const prio = (isSelected || isHovered || isReplaySpotlight)
+            ? 1000
+            : (n.energy > 0.28 ? 500 + n.energy * 100 : (isKeyBranch ? 60 + n.degree : n.degree));
+          labelCandidates.push({ n, rad, isSelected, isHovered, isReplaySpotlight, prio });
+        }
+      }
+
+      this.nodeInst.count = nCount;
+      this.nodeInst.instanceMatrix.needsUpdate = true;
+      if (this.nodeInst.instanceColor) this.nodeInst.instanceColor.needsUpdate = true;
+      this.fadingInst.count = fCount;
+      this.fadingInst.instanceMatrix.needsUpdate = true;
+      if (this.fadingInst.instanceColor) this.fadingInst.instanceColor.needsUpdate = true;
+      for (let i = haloIdx; i < this.haloPool.length; i++) this.haloPool[i].visible = false;
+
+      // Reticle around selected / spotlighted star
+      if (reticleNode) {
+        this.reticleGroup.visible = true;
+        this.reticleGroup.position.set(reticleNode.n.x, reticleNode.n.y, reticleNode.n.z || 0);
+        const rs = reticleNode.rad * 1.95;
+        this.reticleGroup.scale.set(rs, rs, rs);
+        this.reticleRingA.rotation.z = now * 0.0009;
+        this.reticleRingB.rotation.y = -now * 0.00075;
+      } else {
+        this.reticleGroup.visible = false;
+      }
+
+      // 2. Update 3-Tier 3D Synaptic Filaments (true alpha separation prevents opaque cobwebs across spheres)
+      this.ensureEdgeBuffers(Math.max(128, edges.length * 3));
+      const dimPos = this.edgeDim.geometry.attributes.position.array;
+      const dimCol = this.edgeDim.geometry.attributes.color.array;
+      const basePos = this.edgeBase.geometry.attributes.position.array;
+      const baseCol = this.edgeBase.geometry.attributes.color.array;
+      const emphPos = this.edgeEmph.geometry.attributes.position.array;
+      const emphCol = this.edgeEmph.geometry.attributes.color.array;
+      let dimV = 0;
+      let baseV = 0;
+      let emphV = 0;
+      const focusedEdgeBadges = [];
+
+      const pushSeg = (tier, x0, y0, z0, x1, y1, z1, r, g, b) => {
+        if (tier === 2) {
+          const o = emphV * 3;
+          emphPos[o] = x0; emphPos[o + 1] = y0; emphPos[o + 2] = z0;
+          emphPos[o + 3] = x1; emphPos[o + 4] = y1; emphPos[o + 5] = z1;
+          emphCol[o] = r; emphCol[o + 1] = g; emphCol[o + 2] = b;
+          emphCol[o + 3] = r; emphCol[o + 4] = g; emphCol[o + 5] = b;
+          emphV += 2;
+        } else if (tier === 1) {
+          const o = baseV * 3;
+          basePos[o] = x0; basePos[o + 1] = y0; basePos[o + 2] = z0;
+          basePos[o + 3] = x1; basePos[o + 4] = y1; basePos[o + 5] = z1;
+          baseCol[o] = r; baseCol[o + 1] = g; baseCol[o + 2] = b;
+          baseCol[o + 3] = r; baseCol[o + 4] = g; baseCol[o + 5] = b;
+          baseV += 2;
+        } else {
+          const o = dimV * 3;
+          dimPos[o] = x0; dimPos[o + 1] = y0; dimPos[o + 2] = z0;
+          dimPos[o + 3] = x1; dimPos[o + 4] = y1; dimPos[o + 5] = z1;
+          dimCol[o] = r; dimCol[o + 1] = g; dimCol[o + 2] = b;
+          dimCol[o + 3] = r; dimCol[o + 4] = g; dimCol[o + 5] = b;
+          dimV += 2;
+        }
+      };
+
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i];
+        if (graphSim.timelapse.active) {
+          if (!graphSim.timelapse.revealedSet.has(e.source.uri) || !graphSim.timelapse.revealedSet.has(e.target.uri)) {
+            continue;
+          }
+        }
+        const isFocusedEdge = focusUri && (e.source.uri === focusUri || e.target.uri === focusUri);
+        const isDimmed = (focusUri && !isFocusedEdge && e.energy < 0.08) || (replayDimActive && e.energy < 0.08 && !isFocusedEdge);
+        const c = typeof e.closeness === "number" ? e.closeness : 0.25;
+        const isAb = e.kind === "antibody";
+        const isExp = e.kind === "explicit";
+        const isHeb = e.kind === "hebbian";
+        const isFadingHeb = isHeb && ((e.days_left != null && e.days_left <= 4.5) || e.weight < 0.45);
+
+        if (isAb) this.tmpColor.setHex(dark ? 0xfbbf24 : 0xd97706);
+        else if (isExp) this.tmpColor.setHex(dark ? 0xa78bfa : 0x7c3aed);
+        else if (isHeb && (e.energy > 0.12 || isFocusedEdge || c >= 0.45)) this.tmpColor.setHex(dark ? 0x9376f8 : 0x7c3aed);
+        else if (e.energy > 0.12 || isFocusedEdge) this.tmpColor.setHex(dark ? 0x60a5fa : 0x2563eb);
+        else this.tmpColor.setHex(dark ? 0x64748b : 0x475569);
+
+        let tier = 0;
+        if (!isDimmed && (isFocusedEdge || e.energy > 0.14 || isAb || isExp)) {
+          tier = 2;
+          if (dark) {
+            const boost = Math.min(1.0, 0.48 + 0.52 * c + e.energy * 0.55);
+            this.tmpColor.multiplyScalar(boost);
+          }
+        } else if (!isDimmed && c >= 0.34) {
+          tier = 1;
+        } else {
+          tier = 0;
+        }
+
+        const sx = e.source.x, sy = e.source.y, sz = e.source.z || 0;
+        const tx = e.target.x, ty = e.target.y, tz = e.target.z || 0;
+        if (isFadingHeb) {
+          const dashes = [[0.0, 0.22], [0.39, 0.61], [0.78, 1.0]];
+          for (let d = 0; d < dashes.length; d++) {
+            const t0 = dashes[d][0], t1 = dashes[d][1];
+            pushSeg(
+              tier,
+              sx + (tx - sx) * t0, sy + (ty - sy) * t0, sz + (tz - sz) * t0,
+              sx + (tx - sx) * t1, sy + (ty - sy) * t1, sz + (tz - sz) * t1,
+              this.tmpColor.r, this.tmpColor.g, this.tmpColor.b
+            );
+          }
+        } else {
+          pushSeg(tier, sx, sy, sz, tx, ty, tz, this.tmpColor.r, this.tmpColor.g, this.tmpColor.b);
+        }
+
+        if (isFocusedEdge && zoomFactor >= 0.62 && (e.coactivations >= 2 || isExp)) {
+          focusedEdgeBadges.push(e);
+        }
+      }
+
+      this.edgeDim.geometry.setDrawRange(0, dimV);
+      this.edgeDim.geometry.attributes.position.needsUpdate = true;
+      this.edgeDim.geometry.attributes.color.needsUpdate = true;
+      this.edgeBase.geometry.setDrawRange(0, baseV);
+      this.edgeBase.geometry.attributes.position.needsUpdate = true;
+      this.edgeBase.geometry.attributes.color.needsUpdate = true;
+      this.edgeEmph.geometry.setDrawRange(0, emphV);
+      this.edgeEmph.geometry.attributes.position.needsUpdate = true;
+      this.edgeEmph.geometry.attributes.color.needsUpdate = true;
+
+      // 3. Update 3D Action-Potential Comet Bolts
+      const bPos = this.boltLines.geometry.attributes.position.array;
+      const bCol = this.boltLines.geometry.attributes.color.array;
+      let bV = 0;
+      let bH = 0;
+      const bolts = graphSim.bolts;
+      const tailSteps = 4;
+      for (let i = 0; i < bolts.length && bH < this.boltCap; i++) {
+        const b = bolts[i];
+        const sx = b.from.x, sy = b.from.y, sz = b.from.z || 0;
+        const dx = b.to.x - sx, dy = b.to.y - sy, dz = (b.to.z || 0) - sz;
+        const colHex = b.colorKind === "amber" ? 0xfbbf24 : (b.colorKind === "violet" ? 0xa78bfa : 0x60a5fa);
+        this.tmpColor.setHex(colHex);
+        const tailLen = 0.22;
+        const tStart = Math.max(0, b.t - tailLen);
+        for (let k = 0; k < tailSteps; k++) {
+          const f0 = k / tailSteps;
+          const f1 = (k + 1) / tailSteps;
+          const ta = tStart + (b.t - tStart) * f0;
+          const tb = tStart + (b.t - tStart) * f1;
+          const o = bV * 3;
+          bPos[o] = sx + dx * ta; bPos[o + 1] = sy + dy * ta; bPos[o + 2] = sz + dz * ta;
+          bPos[o + 3] = sx + dx * tb; bPos[o + 4] = sy + dy * tb; bPos[o + 5] = sz + dz * tb;
+          if (dark) {
+            bCol[o] = this.tmpColor.r * f0 * 0.9;
+            bCol[o + 1] = this.tmpColor.g * f0 * 0.9;
+            bCol[o + 2] = this.tmpColor.b * f0 * 0.9;
+            const headMix = f1 > 0.8 ? 0.65 : 0.0;
+            bCol[o + 3] = this.tmpColor.r * (1 - headMix) + headMix;
+            bCol[o + 4] = this.tmpColor.g * (1 - headMix) + headMix;
+            bCol[o + 5] = this.tmpColor.b * (1 - headMix) + headMix;
+          } else {
+            this.tmpColor2.copy(this.bgColor).lerp(this.tmpColor, f0);
+            bCol[o] = this.tmpColor2.r; bCol[o + 1] = this.tmpColor2.g; bCol[o + 2] = this.tmpColor2.b;
+            this.tmpColor2.copy(this.bgColor).lerp(this.tmpColor, f1);
+            bCol[o + 3] = this.tmpColor2.r; bCol[o + 4] = this.tmpColor2.g; bCol[o + 5] = this.tmpColor2.b;
+          }
+          bV += 2;
+        }
+        const hx = sx + dx * b.t, hy = sy + dy * b.t, hz = sz + dz * b.t;
+        this.tmpV.set(hx, hy, hz);
+        this.tmpQuat.identity();
+        this.tmpScale.set(2.8, 2.8, 2.8);
+        this.tmpMat.compose(this.tmpV, this.tmpQuat, this.tmpScale);
+        this.boltHeadInst.setMatrixAt(bH, this.tmpMat);
+        this.boltHeadInst.setColorAt(bH, dark ? this.whiteColor : this.tmpColor);
+        bH += 1;
+      }
+      this.boltLines.geometry.setDrawRange(0, bV);
+      this.boltLines.geometry.attributes.position.needsUpdate = true;
+      this.boltLines.geometry.attributes.color.needsUpdate = true;
+      this.boltHeadInst.count = bH;
+      this.boltHeadInst.instanceMatrix.needsUpdate = true;
+      if (this.boltHeadInst.instanceColor) this.boltHeadInst.instanceColor.needsUpdate = true;
+
+      // 4. Update 3D Expanding Somatic Shockwave Ripples
+      const ripples = graphSim.ripples;
+      let rIdx = 0;
+      for (let i = 0; i < ripples.length && rIdx < this.ripplePool.length; i++) {
+        const rp = ripples[i];
+        const mesh = this.ripplePool[rIdx++];
+        mesh.visible = true;
+        mesh.position.set(rp.node.x, rp.node.y, rp.node.z || 0);
+        mesh.quaternion.copy(this.camera.quaternion);
+        const sc = Math.max(1, rp.r * 1.12);
+        mesh.scale.set(sc, sc, 1);
+        const colHex = rp.kind === "amber" ? 0xfbbf24 : (rp.kind === "violet" ? 0xa78bfa : 0x60a5fa);
+        mesh.material.color.setHex(colHex);
+        mesh.material.opacity = Math.max(0, rp.alpha * (dark ? 0.92 : 0.72));
+      }
+      for (let i = rIdx; i < this.ripplePool.length; i++) this.ripplePool[i].visible = false;
+
+      // Render WebGL Scene
+      this.renderer.render(this.scene, this.camera);
+
+      // 5. Render Crisp Retina 2D HUD Labels + Edge Closeness Badges + Strata Captions
+      this.drawLabelsOverlay(labelCandidates, focusedEdgeBadges, focusUri, zoomFactor, dark);
+    },
+
+    drawLabelsOverlay(labelCandidates, focusedEdgeBadges, focusUri, zoomFactor, dark) {
+      const canvas = $("cosmosLabelCanvas");
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      const w = graphSim.width;
+      const h = graphSim.height;
+      const dpr = graphSim.dpr;
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const fovRad = (this.camera.fov * Math.PI) / 180;
+      const focalPx = (h * 0.5) / Math.tan(fovRad * 0.5);
+
+      // Draw subtle Strata cortical tier captions on the right rim of each orbital horizon
+      if (state.map3dLayout === "strata") {
+        const tr = t();
+        const tiers = [
+          { y: 112, label: tr.strataTop, col: dark ? "rgba(196, 181, 253, 0.78)" : "rgba(109, 40, 217, 0.76)" },
+          { y: 0, label: tr.strataMid, col: dark ? "rgba(147, 197, 253, 0.78)" : "rgba(37, 99, 235, 0.76)" },
+          { y: -112, label: tr.strataBase, col: dark ? "rgba(110, 231, 183, 0.78)" : "rgba(21, 128, 61, 0.76)" }
+        ];
+        // Compute camera right vector so captions sit cleanly on the right edge of each disc
+        this.tmpV2.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+        this.tmpV2.y = 0;
+        if (this.tmpV2.lengthSq() < 0.001) this.tmpV2.set(1, 0, 0);
+        this.tmpV2.normalize();
+
+        ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        for (let i = 0; i < tiers.length; i++) {
+          const ti = tiers[i];
+          this.tmpV.set(this.tmpV2.x * 260, ti.y, this.tmpV2.z * 260).project(this.camera);
+          if (this.tmpV.z < -1 || this.tmpV.z > 1) continue;
+          const tw = ctx.measureText(ti.label).width;
+          const rawX = (this.tmpV.x * 0.5 + 0.5) * w + 8;
+          const sx = Math.max(18, Math.min(rawX, w - tw - 20));
+          const sy = (-this.tmpV.y * 0.5 + 0.5) * h;
+          if (sy < 68 || sy > h - 72) continue;
+          ctx.fillStyle = dark ? "rgba(13, 15, 20, 0.74)" : "rgba(246, 244, 239, 0.84)";
+          ctx.beginPath();
+          ctx.roundRect(sx - 6, sy - 9, tw + 12, 18, 5);
+          ctx.fill();
+          ctx.fillStyle = ti.col;
+          ctx.fillText(ti.label, sx, sy + 0.5);
+        }
+      }
+
+      // Focused-edge midpoint closeness badges (✦ ×N)
+      if (focusedEdgeBadges.length > 0) {
+        focusedEdgeBadges.sort((a, b) => (b.closeness - a.closeness) || (b.coactivations - a.coactivations));
+        ctx.font = "600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const topBadges = focusedEdgeBadges.slice(0, 6);
+        for (let i = 0; i < topBadges.length; i++) {
+          const e = topBadges[i];
+          this.tmpV.set(
+            (e.source.x + e.target.x) * 0.5,
+            (e.source.y + e.target.y) * 0.5,
+            ((e.source.z || 0) + (e.target.z || 0)) * 0.5
+          ).project(this.camera);
+          if (this.tmpV.z < -1 || this.tmpV.z > 1) continue;
+          const mx = (this.tmpV.x * 0.5 + 0.5) * w;
+          const my = (-this.tmpV.y * 0.5 + 0.5) * h;
+          if (mx < 30 || mx > w - 30 || my < 54 || my > h - 64) continue;
+          const txt = e.kind === "explicit"
+            ? (e.coactivations > 0 ? `✦ ×${e.coactivations}` : "✦")
+            : `×${e.coactivations}`;
+          const tw = ctx.measureText(txt).width;
+          const pw = tw + 9;
+          const ph = 15;
+          ctx.fillStyle = dark ? "rgba(18, 22, 34, 0.9)" : "rgba(255, 255, 255, 0.92)";
+          ctx.strokeStyle = e.kind === "explicit"
+            ? (dark ? "rgba(167, 139, 250, 0.72)" : "rgba(124, 58, 237, 0.55)")
+            : (dark ? "rgba(147, 118, 248, 0.52)" : "rgba(139, 92, 246, 0.42)");
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(mx - pw * 0.5, my - ph * 0.5, pw, ph, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = e.kind === "explicit"
+            ? (dark ? "#ddd6fe" : "#6d28d9")
+            : (dark ? "#c4b5fd" : "#7c3aed");
+          ctx.fillText(txt, mx, my + 0.5);
+        }
+      }
+
+      // Projected Dynamic LOD + Collision-Free Node Labels
+      const projected = [];
+      for (let i = 0; i < labelCandidates.length; i++) {
+        const item = labelCandidates[i];
+        const n = item.n;
+        this.tmpV.set(n.x, n.y, n.z || 0);
+        const camDist = this.camera.position.distanceTo(this.tmpV);
+        this.tmpV.project(this.camera);
+        if (this.tmpV.z < -1 || this.tmpV.z > 1) continue;
+        const sx = (this.tmpV.x * 0.5 + 0.5) * w;
+        const sy = (-this.tmpV.y * 0.5 + 0.5) * h;
+        if (sx < 24 || sx > w - 24 || sy < 56 || sy > h - 62) continue;
+        const screenR = ((item.rad * 1.15) * focalPx) / Math.max(10, camDist);
+        projected.push({ ...item, sx, sy, screenR, camDist });
+      }
+
+      projected.sort((a, b) => (b.prio - a.prio) || (a.camDist - b.camDist));
+      const maxLabels = focusUri
+        ? 22
+        : (graphSim.nodes.length <= 24 ? 24 : (zoomFactor < 1.15 ? 16 : (zoomFactor < 1.75 ? 36 : 80)));
+      const placedBoxes = [];
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+
+      for (let i = 0; i < projected.length && placedBoxes.length < maxLabels; i++) {
+        const item = projected[i];
+        const { n, sx, sy, screenR, camDist, isSelected, isHovered, isReplaySpotlight } = item;
+        const emphasized = isSelected || isHovered || isReplaySpotlight;
+        const depthFade = emphasized ? 1.0 : Math.max(0.42, Math.min(1.0, 1.24 - camDist / 1100));
+        const fontPx = emphasized ? 12.2 : (camDist < 360 ? 11.2 : 10.4);
+        ctx.font = `${emphasized ? 640 : 520} ${fontPx.toFixed(1)}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+        const label = n.short_name.length > 26 ? n.short_name.slice(0, 24) + "…" : n.short_name;
+        const ly = sy + Math.max(5, screenR) + 4;
+        const textW = ctx.measureText(label).width;
+        const padX = emphasized ? 8 : 13;
+        const padY = emphasized ? 4 : 7;
+        const box = {
+          x0: sx - textW * 0.5 - padX,
+          x1: sx + textW * 0.5 + padX,
+          y0: ly - padY * 0.5,
+          y1: ly + fontPx + padY
+        };
+        let overlaps = false;
+        if (!emphasized) {
+          for (let k = 0; k < placedBoxes.length; k++) {
+            const b = placedBoxes[k];
+            if (box.x0 < b.x1 && box.x1 > b.x0 && box.y0 < b.y1 && box.y1 > b.y0) {
+              overlaps = true;
+              break;
+            }
+          }
+        }
+        if (overlaps) continue;
+        placedBoxes.push(box);
+
+        const pillX = sx - textW * 0.5 - 5.5;
+        const pillY = ly - 2;
+        const pillW = textW + 11;
+        const pillH = fontPx + 4.5;
+        ctx.globalAlpha = (emphasized ? 0.92 : 0.78) * depthFade;
+        ctx.fillStyle = dark ? "rgba(13, 15, 20, 0.84)" : "rgba(246, 244, 239, 0.88)";
+        ctx.beginPath();
+        ctx.roundRect(pillX, pillY, pillW, pillH, 5);
+        ctx.fill();
+
+        ctx.globalAlpha = (emphasized || n.energy > 0.2 ? 0.98 : 0.90) * depthFade;
+        ctx.fillStyle = isReplaySpotlight
+          ? (dark ? "#93c5fd" : "#0071e3")
+          : (dark ? "rgba(236, 238, 243, 0.96)" : "rgba(24, 25, 27, 0.92)");
+        ctx.fillText(label, sx, ly);
+      }
+      ctx.globalAlpha = 1.0;
+      ctx.restore();
+    }
+  };
+
+  function setMapDim(dim, persist = true) {
+    let target = dim === "3d" ? "3d" : "2d";
+    if (target === "3d") {
+      const ok = cosmos3D.init();
+      if (!ok) {
+        target = "2d";
+        state.webglAvailable = false;
+      }
+    }
+    state.mapDim = target;
+    if (persist) localStorage.setItem("orgn_map_dim", target);
+
+    const is3d = target === "3d";
+    const stage = $("cosmosStage");
+    const c2d = $("cosmosCanvas");
+    const c3d = $("cosmosCanvas3d");
+    const cLbl = $("cosmosLabelCanvas");
+    if (stage) stage.classList.toggle("mode-3d", is3d);
+    if (c2d) c2d.style.display = is3d ? "none" : "block";
+    if (c3d) c3d.classList.toggle("active", is3d);
+    if (cLbl) cLbl.classList.toggle("active", is3d);
+
+    if (is3d) {
+      // Gently unfold flat 2D nodes into 3D volume if z is uninitialized
+      graphSim.nodes.forEach((n, idx) => {
+        if (typeof n.z !== "number" || Math.abs(n.z) < 0.05) {
+          const svec = SECTOR_VEC3[n.group] || [0, 0, 1];
+          n.z = svec[2] * 75 + Math.sin(idx * 2.3999632) * 58;
+        }
+        if (typeof n.vz !== "number") n.vz = 0;
+      });
+      resizeCosmosCanvas();
+      cosmos3D.syncTheme();
+      cosmos3D.fitCamera(graphSim.nodes.length, false);
+      graphSim.alpha = Math.max(graphSim.alpha, 0.58);
+    } else {
+      resizeCosmosCanvas();
+      graphSim.alpha = Math.max(graphSim.alpha, 0.35);
+    }
+
+    updateCosmosButtonsText();
+    ensureAnimationLoop();
+  }
+
+  function drawActiveMap(now) {
+    if (state.mapDim === "3d" && cosmos3D.ready) {
+      cosmos3D.render(now || performance.now());
+    } else {
+      drawStarGraph();
+    }
+  }
+
   function ensureAnimationLoop() {
     if (graphSim.rafId) return;
     const tick = (now) => {
@@ -3874,7 +5516,7 @@
         return;
       }
       stepGraphPhysics(now);
-      drawStarGraph();
+      drawActiveMap(now);
       graphSim.rafId = requestAnimationFrame(tick);
     };
     graphSim.rafId = requestAnimationFrame(tick);
@@ -3917,6 +5559,52 @@
     $("starCardUri").textContent = `${node.uri} · ${tr.linksCount(node.degree, node.coactivations)}`;
     const decayNote = node.status === "fading" && node.days_left != null ? ` (${tr.fadingLeft(node.days_left)})` : "";
     $("starCardSub").textContent = (node.subtitle || node.title || "") + decayNote;
+
+    const linksEl = $("starCardLinks");
+    const nbrs = (graphSim.adj.get(node.uri) || []).slice(0, 4);
+    if (linksEl) {
+      if (nbrs.length === 0) {
+        linksEl.style.display = "none";
+        linksEl.innerHTML = "";
+      } else {
+        const palette = isDarkTheme() ? GROUP_COLORS.dark : GROUP_COLORS.light;
+        linksEl.style.display = "flex";
+        linksEl.innerHTML = nbrs.map((nb) => {
+          const e = nb.edge;
+          const pct = Math.max(12, Math.round((e.closeness || 0.2) * 100));
+          const barCol = e.kind === "antibody"
+            ? (isDarkTheme() ? "#fbbf24" : "#d97706")
+            : (e.kind === "explicit" || e.kind === "hebbian"
+              ? (isDarkTheme() ? "#a78bfa" : "#7c3aed")
+              : (isDarkTheme() ? "#60a5fa" : "#2563eb"));
+          const dotCol = palette[nb.other.group] || palette.docs;
+          const tag = e.kind === "explicit"
+            ? (e.coactivations > 0 ? `${tr.edgeKindExplicit} ×${e.coactivations}` : tr.edgeKindExplicit)
+            : (e.kind === "hebbian"
+              ? `×${Math.max(1, e.coactivations)}`
+              : (e.kind === "antibody" ? tr.edgeKindAntibody : `${tr.edgeKindInnate} ${e.weight.toFixed(1)}`));
+          return `
+            <button class="star-link-row" data-jump-uri="${esc(nb.other.uri)}" title="${esc(nb.other.uri)} (weight=${e.weight})">
+              <span class="g-dot" style="background:${dotCol}"></span>
+              <span class="star-link-name">${esc(nb.other.short_name)}</span>
+              <span class="star-link-bar"><span class="star-link-bar-fill" style="width:${pct}%;background:${barCol};"></span></span>
+              <span class="star-link-meta">${esc(tag)}</span>
+            </button>
+          `;
+        }).join("");
+        linksEl.querySelectorAll(".star-link-row").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const targetUri = btn.dataset.jumpUri;
+            const targetNode = graphSim.nodeByUri.get(targetUri);
+            if (!targetNode) return;
+            state.selectedMapUri = targetUri;
+            centerCameraOnNode(targetNode, Math.max(graphSim.camScale, 1.25));
+            fireNodeDischarge(targetUri, { cascade: true });
+            syncStarInspectorCard();
+          });
+        });
+      }
+    }
     card.classList.add("open");
   }
 
@@ -4110,6 +5798,28 @@
       fitGraphCamera(graphSim.nodes.length);
       graphSim.alpha = Math.max(graphSim.alpha, 0.38);
     });
+    $("dim2dBtn").addEventListener("click", () => setMapDim("2d", true));
+    $("dim3dBtn").addEventListener("click", () => {
+      if (!state.webglAvailable) {
+        showToast(t().webglFallback);
+        return;
+      }
+      setMapDim("3d", true);
+    });
+    $("strataToggleBtn").addEventListener("click", () => {
+      state.map3dLayout = state.map3dLayout === "strata" ? "galaxy" : "strata";
+      localStorage.setItem("orgn_map_3d_layout", state.map3dLayout);
+      graphSim.alpha = Math.max(graphSim.alpha, 0.78);
+      if (cosmos3D.ready) cosmos3D.fitCamera(graphSim.nodes.length, true);
+      updateCosmosButtonsText();
+      ensureAnimationLoop();
+    });
+    $("autoRotateToggle").addEventListener("click", () => {
+      state.autoRotate3d = !state.autoRotate3d;
+      localStorage.setItem("orgn_map_3d_rotate", state.autoRotate3d ? "1" : "0");
+      cosmos3D.setAutoRotate(state.autoRotate3d);
+      updateCosmosButtonsText();
+    });
     $("forcesBtn").addEventListener("click", () => {
       $("forcesPopover").classList.toggle("open");
     });
@@ -4172,7 +5882,7 @@
         });
         const data = await res.json();
         if (data.stats) {
-          showToast(t().prunedToast(data.stats.pruned_synapses, data.stats.pruned_orphans));
+          showToast(t().prunedToast(data.stats.pruned_synapses, data.stats.pruned_orphans, data.stats.auto_promoted || 0));
           await loadSnapshot(false);
         }
       } catch (_) {}
@@ -4214,19 +5924,50 @@
     `;
 
     const promos = dist.promotions || [];
-    let promoHtml = `<div style="font-size:13px;font-weight:650;margin-bottom:8px;">${esc(tr.promoHeader)}</div>`;
+    const autoPromos = dist.auto_promoted || [];
+    const policy = dist.auto_promote_policy || { min_coactivations: 5, min_sessions: 3 };
+    let promoHtml = `
+      <div class="promo-head-row">
+        <div style="font-size:13px;font-weight:650;">${esc(tr.promoHeader)}</div>
+        <span class="promo-rule-pill">${esc(tr.promoRuleHint(policy.min_coactivations || 5, policy.min_sessions || 3))}</span>
+      </div>
+    `;
     if (promos.length === 0) {
       promoHtml += `<div class="promo-meta">${esc(tr.promoEmpty)}</div>`;
     } else {
-      promoHtml += promos.map((p, idx) => `
-        <div class="promo-row">
-          <div>
-            <div class="promo-pair">${esc(p.source_short)} ↔ ${esc(p.target_short)}</div>
-            <div class="promo-meta">${esc(tr.coFired(p.coactivations))} · weight=${p.weight}</div>
+      promoHtml += promos.map((p, idx) => {
+        const minCo = p.min_coactivations || policy.min_coactivations || 5;
+        const minSess = p.min_sessions || policy.min_sessions || 3;
+        const sess = Number(p.distinct_sessions || 0);
+        const progressTxt = p.auto_eligible === false
+          ? `${tr.coFired(p.coactivations)} · ${tr.promoHubOnly}`
+          : tr.promoProgress(p.coactivations, minCo, sess, minSess);
+        return `
+          <div class="promo-row">
+            <div style="min-width:0;flex:1;">
+              <div class="promo-pair">${esc(p.source_short)} ↔ ${esc(p.target_short)}</div>
+              <div class="promo-meta">${esc(progressTxt)} · w=${p.weight}</div>
+            </div>
+            <button class="promote-btn" data-pidx="${idx}">${esc(tr.promoteBtn)}</button>
           </div>
-          <button class="promote-btn" data-pidx="${idx}">${esc(tr.promoteBtn)}</button>
+        `;
+      }).join("");
+    }
+    if (autoPromos.length > 0) {
+      promoHtml += `
+        <div class="promo-sub-sep">
+          <div style="font-size:12.5px;font-weight:640;margin-bottom:6px;color:var(--ink-sec);">${esc(tr.autoPromotedHeader(autoPromos.length))}</div>
+          ${autoPromos.slice(0, 6).map((ap, idx) => `
+            <div class="promo-row">
+              <div style="min-width:0;flex:1;">
+                <div class="promo-pair">${esc(ap.source_short)} ↔ ${esc(ap.target_short)}</div>
+                <div class="promo-meta">${esc(tr.coFired(ap.coactivations))} · ${esc(tr.sessionsCount(ap.distinct_sessions || 0))} · w=${ap.weight}</div>
+              </div>
+              <button class="retro-mini-btn danger undo-auto-btn" data-apidx="${idx}">${esc(tr.undoPromoteBtn)}</button>
+            </div>
+          `).join("")}
         </div>
-      `).join("");
+      `;
     }
     $("promoBox").innerHTML = promoHtml;
     $("promoBox").querySelectorAll(".promote-btn").forEach((btn) => {
@@ -4236,9 +5977,33 @@
         await fetch("/api/promote", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ source_uri: item.source_uri, target_uri: item.target_uri })
+          body: JSON.stringify({
+            root: state.currentRoot || undefined,
+            source_uri: item.source_uri,
+            target_uri: item.target_uri
+          })
         });
         showToast(t().promotedToast);
+        await loadSnapshot(false);
+      });
+    });
+    $("promoBox").querySelectorAll(".undo-auto-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const item = autoPromos[Number(btn.dataset.apidx)];
+        if (!item) return;
+        await fetch("/api/disconnect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            root: state.currentRoot || undefined,
+            source_uri: item.source_uri,
+            target_uri: item.target_uri,
+            kind: "explicit",
+            bidirectional: true,
+            reason: "Undid auto-promotion in Organon UI"
+          })
+        });
+        showToast(t().undonePromoteToast);
         await loadSnapshot(false);
       });
     });
@@ -4531,6 +6296,7 @@
 
   applyTheme();
   resizeCosmosCanvas();
+  setMapDim(state.mapDim, false);
   bindCosmosInteractions();
   loadWorkspaces();
   loadSnapshot(true);

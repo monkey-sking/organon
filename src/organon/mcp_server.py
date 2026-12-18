@@ -286,7 +286,8 @@ def handle_rpc_request(
                 root=root,
             )
             text = (
-                f"Sleep consolidation complete: pruned_synapses={stats['pruned_synapses']} "
+                f"Sleep consolidation complete: auto_promoted={stats.get('auto_promoted', 0)}, "
+                f"pruned_synapses={stats['pruned_synapses']} "
                 f"(orphans={stats['pruned_orphans']}), "
                 f"pruned_activations={stats['pruned_activations']}, remaining={stats['remaining_synapses']}"
             )

@@ -22,7 +22,7 @@ docs-meta = "organon.compat:docs_meta_main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-organon = ["ui_assets/*.html"]
+organon = ["ui_assets/*.html", "ui_assets/*.js"]
 
 [project.urls]
 Homepage = "https://github.com/monkey-sking/organon"

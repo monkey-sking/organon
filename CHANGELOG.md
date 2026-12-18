@@ -2,6 +2,16 @@
 
 All notable changes to Organon (`orgn`) are documented in this file.
 
+## v0.6.2
+
+- **Three.js 3D Knowledge Map & Dual-Mode Visualization (`orgn ui`)**:
+  - Added seamless **`2D | 3D`** switching powered by a tree-shaken offline Three.js r187 bundle (`/assets/three.organon.min.js`, MIT, gzip ~144 KB, zero external CDNs, automatic 2D fallback when WebGL is unavailable).
+  - Added two 3D spatial topologies: **🌌 Galaxy** (3D force-directed neural constellation) and **🧬 Strata** (3-tier cortical layers separating *Rules & Immune Shields*, *Docs & Skills*, and *Memory & MCP* vertically so cross-layer synapses bridge cleanly across strata).
+  - Rendered all star bodies via single-draw-call `InstancedMesh` with Dark Obsidian & Light Alabaster studio lighting, 3-tier translucent synaptic filaments, dashed fading Hebbian edges, 3D traveling action-potential comet bolts, 3D somatic shockwave rings, orbital selection reticle, `OrbitControls` + view-plane 3D node dragging, optional 3D Auto-Orbit, and a zero-reflow Retina 2D HUD label projection overlay.
+- **Cross-Session Hebbian Auto-Promotion & Closeness Weighting (`synapse`, `distill`, `orgn ui`)**:
+  - Tracked distinct co-activation sessions per Hebbian edge and automatically consolidated recurring cross-session pairs (`>= 5` co-activations across `>= 3` sessions, skipping global hub entrypoints) into permanent explicit links with one-click Undo in `orgn ui` Distill and sleep consolidation.
+  - Added continuous closeness weighting (`computeEdgeCloseness`), midpoint `✦ ×N` edge badges on focused hubs, and strongest-link bars inside the Star Inspector Card.
+
 ## v0.6.1
 
 - **Safe MCP Pool Seeding & Inline Header Redaction (`orgn slim`, `mcp://`)**: `orgn slim --apply` now seeds non-wrapper entries from `~/.config/magpie/library.json` before creating `~/.config/mcp-meta/servers.json` (preventing shadowing), enforces `0600` permissions when credentials are present, and redacts inline CLI header keys (`X-Goog-Api-Key: ...`, `Authorization: ...`).

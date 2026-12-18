@@ -341,9 +341,9 @@ orgn ui --root /path/to/repo --port 8765 --no-open
 
 Launches a zero-dependency local web console (`127.0.0.1`, EN/ZH & Light/Dark/Auto themes) with three tabs:
 
-- **Knowledge Map**: Interactive 2D force-directed **Star Graph** paired with a **collapsible scope-grouped directory sidebar** (`Repo` / `Global Always-On` / `External Mounts`), live item counts on every branch chip, dynamic **LOD labels** to prevent macro hairballs, **Real Firing Replay** (`15m` / `30m` / `2h` / `24h` / `All` windows + session filter), Timelapse growth animation, and a slide-over **Content Inspector Drawer**.
+- **Knowledge Map (2D & Three.js 3D WebGL)**: Seamless **`2D / 3D`** toggle powered by a tree-shaken offline Three.js r187 bundle (zero external CDNs, automatic 2D fallback) with two 3D spatial topologies — **🌌 Galaxy** (3D force-directed neural constellation) and **🧬 Strata** (3-tier cortical layers: *Rules & Immune Shields* → *Docs & Skills* → *Memory & MCP*) — plus 3D neural discharge bolts & shockwave rings, closeness-weighted filaments (`✦ ×N` midpoint badges), a **collapsible scope-grouped directory sidebar**, dynamic collision-free Retina LOD labels, **Real Firing Replay** (`15m` / `30m` / `2h` / `24h` / `All` + session filter), Timelapse growth animation, and a slide-over **Content Inspector Drawer**.
 - **Live Flow**: Langfuse-style **master-detail trace stream** powered by SQLite WAL SSE (`/api/events`), showing deduplicated `activate` / `recall` / `checkpoint` events on the left and a 3-part Context Inspector (trigger metadata, auto-recalled synapses & `🛡️` shields, live slice preview & 0-token gates) on the right.
-- **Distill**: Upward distillation workbench with the 5-layer ladder, one-click **Hebbian Promotion**, **Unguarded Retro Guard Bar**, **Active Immune Antibodies Inventory** (inspect / unbind), **AMH Cross-AI Corrections Stream**, and **Sleep Prune**.
+- **Distill**: Upward distillation workbench with the 5-layer ladder, **automatic cross-session Hebbian promotion** (`>= 5x` across `>= 3` sessions, with one-click Undo & manual Promote), **Unguarded Retro Guard Bar**, **Active Immune Antibodies Inventory** (inspect / unbind), **AMH Cross-AI Corrections Stream**, and **Sleep Prune**.
 
 | Live Flow (Master-Detail Trace & Slice Preview) | Distill (Ladder, Guard Status & Active Shields) |
 | --- | --- |

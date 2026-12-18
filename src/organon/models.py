@@ -30,3 +30,4 @@ class SynapseEdge:
     weight: float
     coactivations: int = 0
     reason: str = ""
+    distinct_sessions: int = 0

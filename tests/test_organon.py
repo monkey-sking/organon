@@ -418,6 +418,84 @@ class OrganonTestCase(unittest.TestCase):
             distill_txt = render_distill_report(t, root=repo)
             self.assertIn("Never bypass migration lock", distill_txt)
 
+    def test_hebbian_auto_promotion_requires_cross_session_and_skips_global_hubs(self) -> None:
+        syn = self.tree.synapses
+        a = "skill://app-shots"
+        b = "rule://.agents/rules/ui.md"
+
+        # 1. Single-session repetition (6x in s1) must NOT auto-promote
+        base_ts = time.time() - 300.0
+        for i in range(6):
+            syn.record_activation("s1", a, now=base_ts + i * 10)
+            syn.record_activation("s1", b, now=base_ts + i * 10 + 2)
+        edges_s1 = [e for e in syn.stored_edges_for(a) if e.target_uri == b]
+        self.assertEqual(len(edges_s1), 1)
+        self.assertEqual(edges_s1[0].kind, "hebbian")
+        self.assertGreaterEqual(edges_s1[0].coactivations, 5)
+        self.assertEqual(syn.recent_auto_promotions(), [])
+
+        # 2. Second session still stays hebbian (< 3 distinct sessions)
+        syn.record_activation("s2", a, now=base_ts + 100)
+        syn.record_activation("s2", b, now=base_ts + 102)
+        edges_s2 = [e for e in syn.stored_edges_for(a) if e.target_uri == b]
+        self.assertEqual(edges_s2[0].kind, "hebbian")
+
+        # 3. Third distinct session crosses both thresholds -> auto-promotes both directions
+        syn.record_activation("s3", a, now=base_ts + 200)
+        syn.record_activation("s3", b, now=base_ts + 202)
+        edges_ab = [e for e in syn.stored_edges_for(a) if e.target_uri == b]
+        edges_ba = [e for e in syn.stored_edges_for(b) if e.target_uri == a]
+        self.assertEqual(edges_ab[0].kind, "explicit")
+        self.assertEqual(edges_ba[0].kind, "explicit")
+        self.assertIn("auto-promoted", edges_ab[0].reason)
+        recent_auto = syn.recent_auto_promotions()
+        self.assertEqual(len(recent_auto), 1)
+        self.assertEqual(recent_auto[0]["distinct_sessions"], 3)
+
+        report = render_distill_report(self.tree, root=self.root)
+        self.assertIn("已自动固化", report)
+
+        # 4. Global startup hubs must NEVER auto-promote even across 4 sessions & 8 co-activations
+        hub = "memory://bootstrap"
+        for idx in range(4):
+            sid = f"hub-s{idx}"
+            syn.record_activation(sid, hub, now=base_ts + idx * 30)
+            syn.record_activation(sid, a, now=base_ts + idx * 30 + 2)
+            syn.record_activation(sid, hub, now=base_ts + idx * 30 + 5)
+            syn.record_activation(sid, a, now=base_ts + idx * 30 + 7)
+        hub_edges = [e for e in syn.stored_edges_for(hub) if e.target_uri == a]
+        self.assertEqual(len(hub_edges), 1)
+        self.assertEqual(hub_edges[0].kind, "hebbian")
+
+        # 5. Manual unbind of an auto-promoted edge is respected and not resurrected by casual co-activation
+        removed = syn.disconnect(a, b, bidirectional=True, kind="explicit", reason="User undid auto-promotion")
+        self.assertEqual(removed, 2)
+        self.assertEqual(syn.recent_auto_promotions(), [])
+        syn.record_activation("s4", a, now=base_ts + 250)
+        syn.record_activation("s4", b, now=base_ts + 252)
+        self.assertFalse(any(e.target_uri == b for e in syn.stored_edges_for(a)))
+
+    def test_sleep_prune_consolidates_legacy_cross_session_hebbian_edges(self) -> None:
+        syn = self.tree.synapses
+        a = "skill://app-shots"
+        b = "rule://.agents/rules/ui.md"
+        now = time.time()
+
+        # Simulate legacy Hebbian accumulation before real-time auto-promotion was enabled
+        for idx, sid in enumerate(("leg1", "leg2", "leg3")):
+            for rep in range(2):
+                t0 = now - 60.0 + idx * 10 + rep * 3
+                syn.record_activation(sid, a, now=t0, auto_promote=False)
+                syn.record_activation(sid, b, now=t0 + 1, auto_promote=False)
+        before = [e for e in syn.stored_edges_for(a) if e.target_uri == b]
+        self.assertEqual(before[0].kind, "hebbian")
+
+        stats = syn.prune(min_weight=0.15, max_activation_age_days=14.0, now=now + 5.0)
+        self.assertEqual(stats["auto_promoted"], 1)
+        after = [e for e in syn.stored_edges_for(a) if e.target_uri == b]
+        self.assertEqual(after[0].kind, "explicit")
+        self.assertIn("auto-promoted", after[0].reason)
+
 
 if __name__ == "__main__":
     unittest.main()

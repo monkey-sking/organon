@@ -6,6 +6,7 @@ strictly on 127.0.0.1 and streams live SQLite WAL changes over Server-Sent Event
 
 from __future__ import annotations
 
+import gzip
 import json
 import pathlib
 import queue
@@ -25,7 +26,12 @@ from .distill import analyze_distillation
 from .immune import GUARD_RE, _extract_retro_summary, iter_retro_candidates
 from .models import LeafNode
 from .roles import AutonomyPolicy, _auto_detect_reflex_gates, load_roles
-from .synapse import extract_innate_synapses
+from .synapse import (
+    AUTO_PROMOTE_MIN_COACTIVATIONS,
+    AUTO_PROMOTE_MIN_SESSIONS,
+    extract_innate_synapses,
+    is_auto_promote_excluded,
+)
 from .tree import OrganonTree
 
 EDGE_PRIORITY = {"antibody": 4, "explicit": 3, "hebbian": 2, "innate": 1}
@@ -481,7 +487,17 @@ def build_ui_snapshot(
     # Combine persisted synapses + sampled innate structural links for rich Star Graph wiring
     pair_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
-    def _merge_edge(s_u: str, t_u: str, kind: str, weight: float, coact: int, days_left: Optional[float], reason: str) -> None:
+    def _merge_edge(
+        s_u: str,
+        t_u: str,
+        kind: str,
+        weight: float,
+        coact: int,
+        days_left: Optional[float],
+        reason: str,
+        distinct_sessions: int = 0,
+        auto_promoted: bool = False,
+    ) -> None:
         s_base = s_u.split("#", 1)[0] if s_u not in by_uri and s_u.split("#", 1)[0] in by_uri else s_u
         t_base = t_u.split("#", 1)[0] if t_u not in by_uri and t_u.split("#", 1)[0] in by_uri else t_u
         if s_base == t_base:
@@ -497,6 +513,8 @@ def build_ui_snapshot(
                 "kind": base_kind,
                 "weight": round(weight, 3),
                 "coactivations": coact,
+                "distinct_sessions": int(distinct_sessions or 0),
+                "auto_promoted": bool(auto_promoted),
                 "days_left": days_left,
                 "reason": reason[:140],
             }
@@ -532,6 +550,8 @@ def build_ui_snapshot(
             row["coactivations"],
             row["days_left"],
             row["reason"],
+            distinct_sessions=int(row.get("distinct_sessions") or 0),
+            auto_promoted=bool(row.get("auto_promoted")),
         )
 
     # Extract lightweight innate links across docs, rules, and skills for constellation clustering
@@ -813,9 +833,30 @@ def build_ui_snapshot(
             "source_short": _short_uri_label(pe.source_uri),
             "target_short": _short_uri_label(pe.target_uri),
             "coactivations": pe.coactivations,
+            "distinct_sessions": pe.distinct_sessions,
             "weight": pe.weight,
+            "auto_eligible": (
+                not is_auto_promote_excluded(pe.source_uri)
+                and not is_auto_promote_excluded(pe.target_uri)
+            ),
+            "min_coactivations": AUTO_PROMOTE_MIN_COACTIVATIONS,
+            "min_sessions": AUTO_PROMOTE_MIN_SESSIONS,
         }
         for pe in promo_edges
+    ]
+    auto_promoted_rows = [
+        {
+            "source_uri": ap["source_uri"],
+            "target_uri": ap["target_uri"],
+            "source_short": _short_uri_label(str(ap["source_uri"])),
+            "target_short": _short_uri_label(str(ap["target_uri"])),
+            "coactivations": int(ap["coactivations"]),
+            "distinct_sessions": int(ap["distinct_sessions"]),
+            "weight": float(ap["weight"]),
+            "reason": str(ap["reason"]),
+            "auto_promoted_at": float(ap["auto_promoted_at"]),
+        }
+        for ap in syn.recent_auto_promotions(limit=8)
     ]
 
     roles = load_roles(r)
@@ -870,6 +911,11 @@ def build_ui_snapshot(
             },
             "antibodies": active_antibodies,
             "promotions": promotions,
+            "auto_promoted": auto_promoted_rows,
+            "auto_promote_policy": {
+                "min_coactivations": AUTO_PROMOTE_MIN_COACTIVATIONS,
+                "min_sessions": AUTO_PROMOTE_MIN_SESSIONS,
+            },
             "amh_bridge": dist_raw.get("amh_bridge") or {},
             "amh_corrections": amh_corr[:15],
             "retros": {
@@ -998,9 +1044,32 @@ class _SSEBroadcaster:
         self._thread.join(timeout=1.0)
 
 
+_STATIC_ASSETS: Dict[str, str] = {
+    "three.organon.min.js": "application/javascript; charset=utf-8",
+}
+_STATIC_ASSET_CACHE: Dict[str, Tuple[float, bytes, bytes]] = {}
+
+
 def _load_ui_html() -> bytes:
     asset_path = pathlib.Path(__file__).resolve().parent / "ui_assets" / "index.html"
     return asset_path.read_bytes()
+
+
+def _load_static_asset(name: str) -> Optional[Tuple[str, bytes, bytes]]:
+    content_type = _STATIC_ASSETS.get(name)
+    if content_type is None:
+        return None
+    asset_path = pathlib.Path(__file__).resolve().parent / "ui_assets" / name
+    if not asset_path.is_file():
+        return None
+    mtime = asset_path.stat().st_mtime
+    cached = _STATIC_ASSET_CACHE.get(name)
+    if cached is not None and cached[0] == mtime:
+        return (content_type, cached[1], cached[2])
+    raw = asset_path.read_bytes()
+    gz = gzip.compress(raw, compresslevel=6)
+    _STATIC_ASSET_CACHE[name] = (mtime, raw, gz)
+    return (content_type, raw, gz)
 
 
 class OrganonUIHTTPServer(ThreadingHTTPServer):
@@ -1095,6 +1164,27 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(html_bytes)))
             self.end_headers()
             self.wfile.write(html_bytes)
+            return
+
+        if parsed.path.startswith("/assets/"):
+            asset_name = parsed.path[len("/assets/") :]
+            loaded = _load_static_asset(asset_name)
+            if loaded is None:
+                self._send_json({"error": f"Asset not found: {parsed.path}"}, status=404)
+                return
+            ctype, raw_bytes, gz_bytes = loaded
+            accept_enc = str(self.headers.get("Accept-Encoding") or "").lower()
+            use_gzip = "gzip" in accept_enc
+            payload_bytes = gz_bytes if use_gzip else raw_bytes
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Vary", "Accept-Encoding")
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(payload_bytes)))
+            self.end_headers()
+            self.wfile.write(payload_bytes)
             return
 
         if parsed.path == "/api/snapshot":

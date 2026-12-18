@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import http.client
 import json
 import pathlib
@@ -162,6 +163,13 @@ class OrganonUIServerTestCase(unittest.TestCase):
             "Distill",
             "向上蒸馏",
             "cosmosCanvas",
+            "cosmosCanvas3d",
+            "cosmosLabelCanvas",
+            "dimToggle",
+            "strataToggleBtn",
+            "autoRotateToggle",
+            "/assets/three.organon.min.js",
+            "cosmos3D",
             "fireNodeDischarge",
             "fireReplayEvent",
             "replayDock",
@@ -184,6 +192,28 @@ class OrganonUIServerTestCase(unittest.TestCase):
 
         ext_refs = re.findall(r'<(?:script|link)\b[^>]*(?:src|href)=["\']https?://', html, flags=re.IGNORECASE)
         self.assertEqual(ext_refs, [])
+
+    def test_offline_threejs_static_asset_serving_gzip_and_traversal_guard(self) -> None:
+        status, raw = self._request_raw("GET", "/assets/three.organon.min.js")
+        self.assertEqual(status, 200)
+        text = raw.decode("utf-8")
+        self.assertIn("MIT License", text)
+        self.assertIn("ORGANON_THREE", text)
+        self.assertIn("OrbitControls", text)
+        self.assertGreater(len(raw), 100_000)
+
+        gz_status, gz_raw = self._request_raw(
+            "GET",
+            "/assets/three.organon.min.js",
+            headers={"Accept-Encoding": "gzip"},
+        )
+        self.assertEqual(gz_status, 200)
+        self.assertEqual(gzip.decompress(gz_raw), raw)
+        self.assertLess(len(gz_raw), len(raw) // 2)
+
+        for bad_path in ("/assets/../ui_server.py", "/assets/index.html", "/assets/missing.js"):
+            bad_status, _ = self._request_raw("GET", bad_path)
+            self.assertEqual(bad_status, 404)
 
     def test_snapshot_inspect_promote_and_prune_lifecycle(self) -> None:
         self.tree.activate("doc://docs/sync-engine.md#CRDT Loop", root=self.repo, session_id="s1")
@@ -645,6 +675,74 @@ class OrganonUIServerTestCase(unittest.TestCase):
         self.assertEqual(recent[0]["repeat_count"], 2)
         self.assertEqual(recent[1]["event_kind"], "recall")
         self.assertEqual(recent[1]["repeat_count"], 1)
+
+    def test_ui_snapshot_auto_promotion_and_closeness_metadata(self) -> None:
+        status, raw = self._request_raw("GET", "/")
+        self.assertEqual(status, 200)
+        html = raw.decode("utf-8")
+        for token in (
+            "computeEdgeCloseness",
+            "starCardLinks",
+            "undo-auto-btn",
+            "autoPromotedHeader",
+            "focusedEdgeBadges",
+        ):
+            self.assertIn(token, html)
+
+        syn = self.tree.synapses_for_root(self.repo)
+        a = "doc://docs/sync-engine.md"
+        b = "skill://wal-doctor"
+        now = time.time()
+
+        # 2 co-activations across 2 sessions -> stays in promotions with session progress
+        syn.record_activation("ui-s1", a, now=now - 120)
+        syn.record_activation("ui-s1", b, now=now - 118)
+        syn.record_activation("ui-s2", a, now=now - 90)
+        syn.record_activation("ui-s2", b, now=now - 88)
+
+        snap1 = self._get_json("/api/snapshot")
+        promos = snap1["distill"]["promotions"]
+        match = next((p for p in promos if {p["source_uri"], p["target_uri"]} == {a, b}), None)
+        self.assertIsNotNone(match)
+        self.assertEqual(match["distinct_sessions"], 2)
+        self.assertTrue(match["auto_eligible"])
+        self.assertEqual(match["min_coactivations"], 5)
+        self.assertEqual(match["min_sessions"], 3)
+        self.assertEqual(snap1["distill"]["auto_promoted"], [])
+
+        km_edge1 = next((e for e in snap1["knowledge_map"]["edges"] if {e["source"], e["target"]} == {a, b}), None)
+        self.assertIsNotNone(km_edge1)
+        self.assertEqual(km_edge1["kind"], "hebbian")
+        self.assertEqual(km_edge1["distinct_sessions"], 2)
+        self.assertFalse(km_edge1["auto_promoted"])
+
+        # Cross >= 5 co-activations and >= 3 sessions -> automatically promoted to permanent explicit
+        syn.record_activation("ui-s2", a, now=now - 80)
+        syn.record_activation("ui-s2", b, now=now - 78)
+        syn.record_activation("ui-s3", a, now=now - 50)
+        syn.record_activation("ui-s3", b, now=now - 48)
+        syn.record_activation("ui-s3", a, now=now - 40)
+        syn.record_activation("ui-s3", b, now=now - 38)
+
+        snap2 = self._get_json("/api/snapshot")
+        auto_list = snap2["distill"]["auto_promoted"]
+        self.assertEqual(len(auto_list), 1)
+        self.assertEqual({auto_list[0]["source_uri"], auto_list[0]["target_uri"]}, {a, b})
+        self.assertGreaterEqual(auto_list[0]["distinct_sessions"], 3)
+        km_edge2 = next((e for e in snap2["knowledge_map"]["edges"] if {e["source"], e["target"]} == {a, b}), None)
+        self.assertIsNotNone(km_edge2)
+        self.assertEqual(km_edge2["kind"], "explicit")
+        self.assertTrue(km_edge2["auto_promoted"])
+
+        # Undo auto-promotion via /api/disconnect
+        undo_res = self._post_json(
+            "/api/disconnect",
+            {"source_uri": a, "target_uri": b, "kind": "explicit", "bidirectional": True},
+        )
+        self.assertEqual(undo_res["status"], "ok")
+        self.assertEqual(undo_res["removed"], 2)
+        snap3 = self._get_json("/api/snapshot")
+        self.assertEqual(snap3["distill"]["auto_promoted"], [])
 
 
 if __name__ == "__main__":

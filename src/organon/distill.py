@@ -17,6 +17,11 @@ from .mounts import load_mounts, mounts_for_branch, walk_markdown_files
 from .providers.docs import EXCLUDED_DIRS as DOC_EXCLUDED_DIRS
 from .providers.rules import RULE_EXCLUDED_DIRS
 from .roles import PROBLEM_LAYERS, load_roles
+from .synapse import (
+    AUTO_PROMOTE_MIN_COACTIVATIONS,
+    AUTO_PROMOTE_MIN_SESSIONS,
+    is_auto_promote_excluded,
+)
 from .tree import OrganonTree
 
 HYGIENE_MAX_DOC_BYTES = 20_480  # 20 KB
@@ -557,8 +562,6 @@ def scan_knowledge_hygiene(
     }
 
 
-
-
 def _scan_retros_for_distill(tree: OrganonTree, root: pathlib.Path) -> Dict[str, List[Dict[str, str]]]:
     guarded: List[Dict[str, str]] = []
     unguarded: List[Dict[str, str]] = []
@@ -592,11 +595,13 @@ def _scan_amh_corrections(tree: OrganonTree) -> List[Dict[str, str]]:
 
 def analyze_distillation(tree: OrganonTree, root: Optional[str | pathlib.Path] = None) -> Dict[str, object]:
     r = tree.resolve_root(root)
+    syn = tree.synapses_for_root(r)
     ov = tree.overview(r)
     branches: Dict[str, int] = ov["branches"]  # type: ignore[assignment]
     roles = load_roles(r)
     retros = _scan_retros_for_distill(tree, r)
-    hebbian_candidates = tree.synapses.top_hebbian_edges(min_coactivations=2, limit=8)
+    hebbian_candidates = syn.top_hebbian_edges(min_coactivations=2, limit=8)
+    auto_promoted = syn.recent_auto_promotions(limit=8)
     amh_corrections = _scan_amh_corrections(tree)
     amh_status = amh_bridge_status(home=tree.home)
     knowledge_hygiene = scan_knowledge_hygiene(tree, r)
@@ -614,6 +619,11 @@ def analyze_distillation(tree: OrganonTree, root: Optional[str | pathlib.Path] =
         "guarded_retros": retros["guarded"],
         "unguarded_retros": retros["unguarded"],
         "hebbian_candidates": hebbian_candidates,
+        "auto_promoted": auto_promoted,
+        "auto_promote_policy": {
+            "min_coactivations": AUTO_PROMOTE_MIN_COACTIVATIONS,
+            "min_sessions": AUTO_PROMOTE_MIN_SESSIONS,
+        },
         "amh_corrections": amh_corrections,
         "amh_bridge": amh_status,
         "knowledge_hygiene": knowledge_hygiene,
@@ -627,6 +637,7 @@ def render_distill_report(tree: OrganonTree, root: Optional[str | pathlib.Path] 
     guarded: List[Dict[str, str]] = data["guarded_retros"]  # type: ignore[assignment]
     unguarded: List[Dict[str, str]] = data["unguarded_retros"]  # type: ignore[assignment]
     hebbian = data["hebbian_candidates"]  # type: ignore[assignment]
+    auto_promoted: List[Dict[str, object]] = data.get("auto_promoted") or []  # type: ignore[assignment]
     amh_corr: List[Dict[str, str]] = data["amh_corrections"]  # type: ignore[assignment]
 
     lines = [
@@ -655,16 +666,24 @@ def render_distill_report(tree: OrganonTree, root: Optional[str | pathlib.Path] 
     lines.extend(
         [
             "",
-            "## 3. 技能/知识 → 思维模式晋升候选 (高频共激活赫布突触 >= 2x)",
+            f"## 3. 技能/知识 → 思维模式晋升候选 (高频共激活赫布突触 >= 2x · 达 {AUTO_PROMOTE_MIN_COACTIVATIONS}x 且跨 {AUTO_PROMOTE_MIN_SESSIONS} 会话自动固化)",
         ]
     )
     if hebbian:
         for e in hebbian:
+            hub_note = " · 全局入口仅手动固化" if (is_auto_promote_excluded(e.source_uri) or is_auto_promote_excluded(e.target_uri)) else ""
             lines.append(
-                f"- `{e.source_uri}` <-> `{e.target_uri}` (coactivations={e.coactivations}, weight={e.weight:.2f} — 建议固化为 explicit/antibody 或 rule)"
+                f"- `{e.source_uri}` <-> `{e.target_uri}` (coactivations={e.coactivations}, sessions={e.distinct_sessions}, weight={e.weight:.2f}{hub_note} — 建议固化为 explicit/antibody 或 rule)"
             )
     else:
         lines.append("- _(暂无达到阈值的共激活突触；随着会话积累将自动浮现)_")
+    if auto_promoted:
+        lines.append("")
+        lines.append("### ✨ 已自动固化的高频跨会话突触")
+        for ap in auto_promoted[:8]:
+            lines.append(
+                f"- `{ap['source_uri']}` <-> `{ap['target_uri']}` (coactivations={ap['coactivations']}, sessions={ap['distinct_sessions']}, weight={float(ap['weight']):.2f})"
+            )
 
     amh_bridge: Dict[str, object] = data.get("amh_bridge") or {}  # type: ignore[assignment]
     lines.extend(

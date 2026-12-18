@@ -23,6 +23,33 @@ DOC_PATH_RE = re.compile(r"(?:(?:Docs|docs)/[A-Za-z0-9_.\-/一-龥]+\.md)")
 HALF_LIFE_DAYS = 14.0
 COACTIVATION_WINDOW_SEC = 1800.0  # 30 minutes
 MAX_RECENT_WINDOW = 6
+AUTO_PROMOTE_MIN_COACTIVATIONS = 5
+AUTO_PROMOTE_MIN_SESSIONS = 3
+AUTO_PROMOTE_EXCLUDED_URIS = frozenset(
+    {
+        "memory://bootstrap",
+        "memory://BOOTSTRAP.md",
+        "memory://MEMORY.md",
+        "rule://global/GEMINI.md",
+        "rule://global/CLAUDE.md",
+        "rule://global/codex/AGENTS.md",
+        "rule://global/CODEBUDDY.md",
+        "rule://global/dsh/AGENTS.md",
+        "rule://global/opencode/AGENTS.md",
+    }
+)
+
+
+def _canonical_pair(uri_a: str, uri_b: str) -> tuple[str, str]:
+    return (uri_a, uri_b) if uri_a <= uri_b else (uri_b, uri_a)
+
+
+def is_auto_promote_excluded(uri: str) -> bool:
+    """Return True if a URI is a ubiquitous global startup hub excluded from auto-promotion."""
+    if not uri:
+        return True
+    base = uri.split("#", 1)[0]
+    return uri in AUTO_PROMOTE_EXCLUDED_URIS or base in AUTO_PROMOTE_EXCLUDED_URIS
 
 CONCEPT_STOPWORDS = {
     "this", "that", "with", "from", "into", "when", "where", "must", "should",
@@ -229,16 +256,30 @@ class SynapseGraph:
                 reason TEXT NOT NULL DEFAULT '',
                 invalid_at REAL NOT NULL DEFAULT 0,
                 invalid_reason TEXT NOT NULL DEFAULT '',
+                auto_promoted_at REAL NOT NULL DEFAULT 0,
                 PRIMARY KEY (source_uri, target_uri)
             )
             """
         )
-        # Bi-temporal migration for existing DBs created before invalid_at
+        # Bi-temporal & auto-promotion migration for existing DBs
         cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(synapses)").fetchall()}
         if "invalid_at" not in cols:
             conn.execute("ALTER TABLE synapses ADD COLUMN invalid_at REAL NOT NULL DEFAULT 0")
         if "invalid_reason" not in cols:
             conn.execute("ALTER TABLE synapses ADD COLUMN invalid_reason TEXT NOT NULL DEFAULT ''")
+        if "auto_promoted_at" not in cols:
+            conn.execute("ALTER TABLE synapses ADD COLUMN auto_promoted_at REAL NOT NULL DEFAULT 0")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS synapse_sessions (
+                uri_a TEXT NOT NULL,
+                uri_b TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                first_seen_ts REAL NOT NULL,
+                PRIMARY KEY (uri_a, uri_b, session_id)
+            )
+            """
+        )
         try:
             conn.execute(
                 """
@@ -263,6 +304,7 @@ class SynapseGraph:
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_act_session_ts ON activations(session_id, fired_ts DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_act_uri_session ON activations(uri, session_id)")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS telemetry_events (
@@ -303,6 +345,34 @@ class SynapseGraph:
         except (sqlite3.OperationalError, OSError):
             return 0
 
+    def _pair_distinct_sessions(self, conn: sqlite3.Connection, uri_a: str, uri_b: str) -> int:
+        ua, ub = _canonical_pair(uri_a, uri_b)
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt FROM (
+                SELECT session_id FROM synapse_sessions WHERE uri_a = ? AND uri_b = ?
+                UNION
+                SELECT a1.session_id
+                FROM activations a1
+                JOIN activations a2
+                  ON a1.session_id = a2.session_id
+                 AND ABS(a1.fired_ts - a2.fired_ts) <= ?
+                WHERE a1.uri = ? AND a2.uri = ?
+            )
+            """,
+            (ua, ub, COACTIVATION_WINDOW_SEC, ua, ub),
+        ).fetchone()
+        return int(row["cnt"]) if row else 0
+
+    def _session_counts_map(self, conn: sqlite3.Connection) -> Dict[tuple[str, str], int]:
+        try:
+            rows = conn.execute(
+                "SELECT uri_a, uri_b, COUNT(*) AS cnt FROM synapse_sessions GROUP BY uri_a, uri_b"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        return {(str(r["uri_a"]), str(r["uri_b"])): int(r["cnt"]) for r in rows}
+
     def all_stored_edges(
         self,
         now: Optional[float] = None,
@@ -315,8 +385,9 @@ class SynapseGraph:
         try:
             with self._connect() as conn:
                 rows = conn.execute(
-                    f"SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason, invalid_at, invalid_reason FROM synapses {where_clause}"
+                    f"SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason, invalid_at, invalid_reason, COALESCE(auto_promoted_at, 0) AS auto_promoted_at FROM synapses {where_clause}"
                 ).fetchall()
+                sess_map = self._session_counts_map(conn)
         except (sqlite3.OperationalError, OSError):
             return []
 
@@ -336,19 +407,25 @@ class SynapseGraph:
                     days_left = round(max(0.0, total_life - age_days), 1)
                 else:
                     days_left = 0.0
+            s_uri = str(r["source_uri"])
+            t_uri = str(r["target_uri"])
+            auto_ts = float(r["auto_promoted_at"] or 0.0)
             out.append(
                 {
-                    "source_uri": str(r["source_uri"]),
-                    "target_uri": str(r["target_uri"]),
+                    "source_uri": s_uri,
+                    "target_uri": t_uri,
                     "kind": kind,
                     "weight": round(decayed, 3),
                     "base_weight": round(base_w, 3),
                     "coactivations": int(r["coactivations"]),
+                    "distinct_sessions": sess_map.get(_canonical_pair(s_uri, t_uri), 0),
                     "age_days": round(age_days, 1),
                     "days_left": days_left,
                     "reason": str(r["reason"]),
                     "invalid_at": float(r["invalid_at"] or 0.0),
                     "invalid_reason": str(r["invalid_reason"] or ""),
+                    "auto_promoted": auto_ts > 0.0,
+                    "auto_promoted_at": auto_ts,
                 }
             )
         return out
@@ -520,32 +597,157 @@ class SynapseGraph:
                     """,
                     (min_coactivations, limit * 2),
                 ).fetchall()
+
+                seen_pairs: Set[tuple[str, str]] = set()
+                out: List[SynapseEdge] = []
+                for r in rows:
+                    s_uri = str(r["source_uri"])
+                    t_uri = str(r["target_uri"])
+                    pair = _canonical_pair(s_uri, t_uri)
+                    if pair in seen_pairs:
+                        continue
+                    seen_pairs.add(pair)
+                    decayed = float(r["base_weight"]) * _decay_factor(float(r["last_fired_ts"]), now_ts)
+                    sess_cnt = self._pair_distinct_sessions(conn, s_uri, t_uri)
+                    out.append(
+                        SynapseEdge(
+                            source_uri=s_uri,
+                            target_uri=t_uri,
+                            kind="hebbian",
+                            weight=round(decayed, 3),
+                            coactivations=int(r["coactivations"]),
+                            reason=str(r["reason"]),
+                            distinct_sessions=sess_cnt,
+                        )
+                    )
+                    if len(out) >= limit:
+                        break
+                return out
         except (sqlite3.OperationalError, OSError):
             return []
 
+    def recent_auto_promotions(self, limit: int = 8) -> List[Dict[str, Any]]:
+        """Return recently auto-promoted permanent explicit edges (deduplicated undirected pairs)."""
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT source_uri, target_uri, base_weight, coactivations, reason, auto_promoted_at
+                    FROM synapses
+                    WHERE kind = 'explicit'
+                      AND COALESCE(auto_promoted_at, 0) > 0
+                      AND COALESCE(invalid_at, 0) = 0
+                    ORDER BY auto_promoted_at DESC, coactivations DESC
+                    LIMIT ?
+                    """,
+                    (limit * 2,),
+                ).fetchall()
+                seen_pairs: Set[tuple[str, str]] = set()
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    s_uri = str(r["source_uri"])
+                    t_uri = str(r["target_uri"])
+                    pair = _canonical_pair(s_uri, t_uri)
+                    if pair in seen_pairs:
+                        continue
+                    seen_pairs.add(pair)
+                    out.append(
+                        {
+                            "source_uri": s_uri,
+                            "target_uri": t_uri,
+                            "coactivations": int(r["coactivations"]),
+                            "distinct_sessions": self._pair_distinct_sessions(conn, s_uri, t_uri),
+                            "weight": round(float(r["base_weight"]), 3),
+                            "reason": str(r["reason"]),
+                            "auto_promoted_at": float(r["auto_promoted_at"] or 0.0),
+                        }
+                    )
+                    if len(out) >= limit:
+                        break
+                return out
+        except (sqlite3.OperationalError, OSError):
+            return []
+
+    def _auto_promote_in_conn(
+        self,
+        conn: sqlite3.Connection,
+        ts: float,
+        min_coactivations: int = AUTO_PROMOTE_MIN_COACTIVATIONS,
+        min_sessions: int = AUTO_PROMOTE_MIN_SESSIONS,
+    ) -> List[Dict[str, Any]]:
+        """Consolidate high-frequency cross-session Hebbian pairs into permanent explicit synapses."""
+        rows = conn.execute(
+            """
+            SELECT source_uri, target_uri, base_weight, coactivations
+            FROM synapses
+            WHERE kind = 'hebbian'
+              AND coactivations >= ?
+              AND COALESCE(invalid_at, 0) = 0
+            ORDER BY coactivations DESC, base_weight DESC
+            """,
+            (min_coactivations,),
+        ).fetchall()
+
         seen_pairs: Set[tuple[str, str]] = set()
-        out: List[SynapseEdge] = []
+        promoted: List[Dict[str, Any]] = []
         for r in rows:
-            s_uri = str(r["source_uri"])
-            t_uri = str(r["target_uri"])
-            pair = (s_uri, t_uri) if s_uri <= t_uri else (t_uri, s_uri)
-            if pair in seen_pairs:
+            ua, ub = _canonical_pair(str(r["source_uri"]), str(r["target_uri"]))
+            if (ua, ub) in seen_pairs:
                 continue
-            seen_pairs.add(pair)
-            decayed = float(r["base_weight"]) * _decay_factor(float(r["last_fired_ts"]), now_ts)
-            out.append(
-                SynapseEdge(
-                    source_uri=s_uri,
-                    target_uri=t_uri,
-                    kind="hebbian",
-                    weight=round(decayed, 3),
-                    coactivations=int(r["coactivations"]),
-                    reason=str(r["reason"]),
+            seen_pairs.add((ua, ub))
+            if is_auto_promote_excluded(ua) or is_auto_promote_excluded(ub):
+                continue
+            co = int(r["coactivations"])
+            sess_cnt = self._pair_distinct_sessions(conn, ua, ub)
+            if sess_cnt < min_sessions:
+                continue
+            new_w = max(float(r["base_weight"]), 1.0)
+            reason = f"auto-promoted ({co}x across {sess_cnt} sessions)"
+            for src, dst in ((ua, ub), (ub, ua)):
+                conn.execute(
+                    """
+                    UPDATE synapses
+                    SET kind = 'explicit',
+                        base_weight = MAX(base_weight, ?),
+                        last_fired_ts = ?,
+                        reason = ?,
+                        auto_promoted_at = ?,
+                        invalid_at = 0,
+                        invalid_reason = ''
+                    WHERE source_uri = ? AND target_uri = ? AND kind = 'hebbian' AND COALESCE(invalid_at, 0) = 0
+                    """,
+                    (new_w, ts, reason, ts, src, dst),
                 )
+            promoted.append(
+                {
+                    "source_uri": ua,
+                    "target_uri": ub,
+                    "coactivations": co,
+                    "distinct_sessions": sess_cnt,
+                    "weight": round(new_w, 3),
+                    "reason": reason,
+                }
             )
-            if len(out) >= limit:
-                break
-        return out
+        return promoted
+
+    def auto_promote_hebbian(
+        self,
+        min_coactivations: int = AUTO_PROMOTE_MIN_COACTIVATIONS,
+        min_sessions: int = AUTO_PROMOTE_MIN_SESSIONS,
+        now: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """Promote recurring cross-session Hebbian pairs into permanent explicit synapses."""
+        ts = float(now if now is not None else time.time())
+
+        def _op(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+            return self._auto_promote_in_conn(
+                conn,
+                ts=ts,
+                min_coactivations=min_coactivations,
+                min_sessions=min_sessions,
+            )
+
+        return self._run_write(_op)  # type: ignore[return-value]
 
     def connect(
         self,
@@ -567,15 +769,16 @@ class SynapseGraph:
             for src, dst in pairs:
                 conn.execute(
                     """
-                    INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason, invalid_at, invalid_reason)
-                    VALUES (?, ?, 'explicit', ?, 0, ?, ?, 0, '')
+                    INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason, invalid_at, invalid_reason, auto_promoted_at)
+                    VALUES (?, ?, 'explicit', ?, 0, ?, ?, 0, '', 0)
                     ON CONFLICT(source_uri, target_uri) DO UPDATE SET
                         kind = 'explicit',
                         base_weight = MAX(synapses.base_weight, excluded.base_weight),
                         last_fired_ts = excluded.last_fired_ts,
                         reason = excluded.reason,
                         invalid_at = 0,
-                        invalid_reason = ''
+                        invalid_reason = '',
+                        auto_promoted_at = 0
                     """,
                     (src, dst, weight, ts, reason),
                 )
@@ -659,6 +862,9 @@ class SynapseGraph:
                             (ts, reason, src, dst),
                         )
                 removed += cur.rowcount if cur.rowcount is not None else 0
+            if removed > 0 and (kind is None or kind in ("hebbian", "explicit")):
+                ua, ub = _canonical_pair(source_uri, target_uri)
+                conn.execute("DELETE FROM synapse_sessions WHERE uri_a = ? AND uri_b = ?", (ua, ub))
             return removed
 
         return int(self._run_write(_op))  # type: ignore[arg-type]
@@ -782,6 +988,9 @@ class SynapseGraph:
             cur_act = conn.execute("DELETE FROM activations WHERE fired_ts < ?", (act_cutoff,))
             pruned_activations += cur_act.rowcount if cur_act.rowcount is not None else 0
 
+            # Sleep consolidation: promote qualifying cross-session Hebbian pairs before pruning decayed ones
+            promoted = self._auto_promote_in_conn(conn, ts=ts)
+
             rows = conn.execute(
                 "SELECT source_uri, target_uri, base_weight, last_fired_ts FROM synapses WHERE kind = 'hebbian'"
             ).fetchall()
@@ -792,6 +1001,8 @@ class SynapseGraph:
                         "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
                         (r["source_uri"], r["target_uri"]),
                     )
+                    ua, ub = _canonical_pair(str(r["source_uri"]), str(r["target_uri"]))
+                    conn.execute("DELETE FROM synapse_sessions WHERE uri_a = ? AND uri_b = ?", (ua, ub))
                     pruned_synapses += 1
 
             if valid_uris is not None:
@@ -806,24 +1017,34 @@ class SynapseGraph:
                             "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
                             (s_u, t_u),
                         )
+                        ua, ub = _canonical_pair(s_u, t_u)
+                        conn.execute("DELETE FROM synapse_sessions WHERE uri_a = ? AND uri_b = ?", (ua, ub))
                         pruned_orphans += 1
                         pruned_synapses += 1
 
-            row_rem = conn.execute("SELECT COUNT(*) AS cnt FROM synapses").fetchone()
+            row_rem = conn.execute("SELECT COUNT(*) AS cnt FROM synapses WHERE COALESCE(invalid_at, 0) = 0").fetchone()
             remaining = int(row_rem["cnt"]) if row_rem else 0
             return {
                 "pruned_synapses": pruned_synapses,
                 "pruned_orphans": pruned_orphans,
                 "pruned_activations": pruned_activations,
+                "auto_promoted": len(promoted),
                 "remaining_synapses": remaining,
             }
 
         return self._run_write(_op)  # type: ignore[return-value]
 
-    def record_activation(self, session_id: str, uri: str, now: Optional[float] = None) -> List[str]:
-        """Record leaf activation and strengthen bidirectional Hebbian synapses with recent leaves."""
+    def record_activation(
+        self,
+        session_id: str,
+        uri: str,
+        now: Optional[float] = None,
+        auto_promote: bool = True,
+    ) -> List[str]:
+        """Record leaf activation, strengthen bidirectional Hebbian synapses, and auto-promote durable cross-session pairs."""
         ts = float(now if now is not None else time.time())
         cutoff = ts - COACTIVATION_WINDOW_SEC
+        sess_key = (session_id or "").strip() or "default"
 
         def _op(conn: sqlite3.Connection) -> List[str]:
             wired: List[str] = []
@@ -841,18 +1062,44 @@ class SynapseGraph:
 
             for r in rows:
                 prev_uri = str(r["uri"])
+                ua, ub = _canonical_pair(prev_uri, uri)
+
+                # Respect explicit manual unbind: do not silently resurrect an invalidated explicit edge
+                unbound_explicit = conn.execute(
+                    """
+                    SELECT 1 FROM synapses
+                    WHERE ((source_uri = ? AND target_uri = ?) OR (source_uri = ? AND target_uri = ?))
+                      AND kind = 'explicit' AND COALESCE(invalid_at, 0) > 0
+                    LIMIT 1
+                    """,
+                    (ua, ub, ub, ua),
+                ).fetchone()
+                if unbound_explicit:
+                    continue
+
                 wired.append(prev_uri)
+                conn.execute(
+                    "INSERT OR IGNORE INTO synapse_sessions (uri_a, uri_b, session_id, first_seen_ts) VALUES (?, ?, ?, ?)",
+                    (ua, ub, sess_key, ts),
+                )
+
+                pair_is_hebbian = True
+                pair_co = 0
                 for src, dst in ((prev_uri, uri), (uri, prev_uri)):
                     existing = conn.execute(
-                        "SELECT kind, coactivations, base_weight FROM synapses WHERE source_uri = ? AND target_uri = ?",
+                        "SELECT kind, coactivations, base_weight, COALESCE(invalid_at, 0) AS invalid_at FROM synapses WHERE source_uri = ? AND target_uri = ?",
                         (src, dst),
                     ).fetchone()
                     if existing:
-                        co = int(existing["coactivations"]) + 1
+                        was_invalid = float(existing["invalid_at"] or 0.0) > 0.0
+                        co = 1 if (was_invalid and existing["kind"] == "hebbian") else (int(existing["coactivations"]) + 1)
                         new_weight = min(2.0, 0.5 + 0.25 * co)
                         if existing["kind"] == "explicit":
                             new_weight = max(float(existing["base_weight"]), new_weight)
                         kind = str(existing["kind"])
+                        if kind != "hebbian":
+                            pair_is_hebbian = False
+                        pair_co = max(pair_co, co)
                         reason = f"co-activated {co}x in session" if kind == "hebbian" else str(existing["kind"])
                         conn.execute(
                             """
@@ -866,6 +1113,7 @@ class SynapseGraph:
                         )
                     else:
                         co = 1
+                        pair_co = max(pair_co, co)
                         new_weight = min(2.0, 0.5 + 0.25 * co)
                         conn.execute(
                             """
@@ -874,6 +1122,32 @@ class SynapseGraph:
                             """,
                             (src, dst, new_weight, co, ts, "co-activated 1x in session"),
                         )
+
+                if (
+                    auto_promote
+                    and pair_is_hebbian
+                    and pair_co >= AUTO_PROMOTE_MIN_COACTIVATIONS
+                    and not is_auto_promote_excluded(ua)
+                    and not is_auto_promote_excluded(ub)
+                ):
+                    sess_cnt = self._pair_distinct_sessions(conn, ua, ub)
+                    if sess_cnt >= AUTO_PROMOTE_MIN_SESSIONS:
+                        promo_reason = f"auto-promoted ({pair_co}x across {sess_cnt} sessions)"
+                        for src, dst in ((ua, ub), (ub, ua)):
+                            conn.execute(
+                                """
+                                UPDATE synapses
+                                SET kind = 'explicit',
+                                    base_weight = MAX(base_weight, 1.0),
+                                    last_fired_ts = ?,
+                                    reason = ?,
+                                    auto_promoted_at = ?,
+                                    invalid_at = 0,
+                                    invalid_reason = ''
+                                WHERE source_uri = ? AND target_uri = ? AND kind = 'hebbian'
+                                """,
+                                (ts, promo_reason, ts, src, dst),
+                            )
 
             conn.execute(
                 "INSERT INTO activations (session_id, uri, fired_ts) VALUES (?, ?, ?)",
