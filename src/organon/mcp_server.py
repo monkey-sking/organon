@@ -29,7 +29,7 @@ MCP_TOOLS = [
     },
     {
         "name": "organon_search",
-        "description": "L1 sparse search across all 5 branches (skill, doc, rule, mcp, memory) or one specific branch. Returns matching leaf URIs and 1-line summaries.",
+        "description": "L1 sparse search across all 5 branches (skill, doc, rule, mcp, memory) or one specific branch. Supports `mode` (`retrieval` broad recall vs `qa` precision-first) and optional `tags`/`path_prefix`/`since_days` filters.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -39,6 +39,24 @@ MCP_TOOLS = [
                     "enum": ["skill", "doc", "rule", "mcp", "memory"],
                     "description": "Optional branch filter.",
                 },
+                "mode": {
+                    "type": "string",
+                    "enum": ["retrieval", "qa"],
+                    "description": "Search intent mode: 'retrieval' (default broad recall) or 'qa' (precision-first, prunes low-confidence noise).",
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional tag filters (leaf must match all specified tags).",
+                },
+                "path_prefix": {
+                    "type": "string",
+                    "description": "Optional URI or file path substring filter (e.g. 'mount/global-rules', 'docs/').",
+                },
+                "since_days": {
+                    "type": "number",
+                    "description": "Optional recency filter: only return file-backed leaves modified within the last N days.",
+                },
                 "root": {"type": "string", "description": "Optional repository root path."},
                 "limit": {"type": "integer", "description": "Maximum results (default 8)."},
             },
@@ -47,27 +65,37 @@ MCP_TOOLS = [
     },
     {
         "name": "organon_activate",
-        "description": "L2 activate a leaf by URI (e.g. skill://..., doc://...#heading, doc://mount/<alias>/..., rule://..., mcp://..., memory://...), fire Hebbian co-activation, and return content plus lateral synapses & immune antibodies.",
+        "description": "L2 activate one leaf (`uri`) or batch-activate multiple leaves (`uris`, 1-10 items) in one round, fire Hebbian co-activation, and return content plus deduplicated lateral synapses & immune antibodies.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "uri": {"type": "string", "description": "Leaf URI returned by organon_search or a synapse."},
+                "uri": {"type": "string", "description": "Single leaf URI returned by organon_search or a synapse."},
+                "uris": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Batch of 1-10 leaf URIs to activate in a single call (deduplicates shared synapses/antibodies).",
+                },
                 "root": {"type": "string", "description": "Optional repository root path."},
                 "session_id": {"type": "string", "description": "Session key for Hebbian co-activation (default 'mcp')."},
                 "offset": {"type": "integer", "description": "Optional 1-based starting line offset for paginated leaves (default 1)."},
             },
-            "required": ["uri"],
         },
     },
     {
         "name": "organon_synapses",
-        "description": "Inspect lateral synapses for a leaf URI, wire an explicit/antibody edge, or disconnect an existing edge.",
+        "description": "Inspect lateral synapses for a leaf URI, wire an explicit/antibody/candidate_antibody edge, promote or list staged candidate antibodies, or disconnect an existing edge.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "uri": {"type": "string", "description": "Source leaf URI."},
-                "connect_to": {"type": "string", "description": "Optional target leaf URI to wire or disconnect."},
-                "kind": {"type": "string", "enum": ["explicit", "antibody"], "description": "Edge kind when wiring (default explicit)."},
+                "connect_to": {"type": "string", "description": "Optional target leaf URI to wire, promote, or disconnect."},
+                "kind": {
+                    "type": "string",
+                    "enum": ["explicit", "antibody", "candidate_antibody"],
+                    "description": "Edge kind when wiring (default explicit; use candidate_antibody to stage an unreviewed pitfall).",
+                },
+                "promote": {"type": "boolean", "description": "Set true with uri and connect_to to promote a staged candidate_antibody to active antibody."},
+                "list_staged": {"type": "boolean", "description": "Set true to list pending staged candidate antibodies awaiting review."},
                 "disconnect": {"type": "boolean", "description": "Set true with uri and connect_to to remove persisted edge(s)."},
                 "reason": {"type": "string", "description": "Reason or hazard description when wiring."},
                 "guard": {"type": "string", "description": "Optional mandatory guard script (for antibody edges)."},
@@ -225,29 +253,73 @@ def handle_rpc_request(
             q = str(args.get("query") or "")
             br = args.get("branch")
             limit = int(args.get("limit") or 8)
-            hits = tree.search(q, branch=br, root=root, limit=limit)
-            lines = [f"Found {len(hits)} leaf(s) matching '{q}':"]
+            mode = str(args.get("mode") or "retrieval")
+            raw_tags = args.get("tags")
+            tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else None
+            path_prefix = str(args["path_prefix"]) if args.get("path_prefix") else None
+            since_days = float(args["since_days"]) if args.get("since_days") is not None else None
+            hits = tree.search(
+                q,
+                branch=br,
+                root=root,
+                limit=limit,
+                mode=mode,
+                tags=tags,
+                path_prefix=path_prefix,
+                since_days=since_days,
+            )
+            mode_tag = f" [mode={mode}]" if mode != "retrieval" else ""
+            lines = [f"Found {len(hits)} leaf(s) matching '{q}'{mode_tag}:"]
             for score, node in hits:
                 lines.append(f"- [{score}] `{node.uri}` — {node.title}: {node.summary}")
             text = "\n".join(lines)
         elif tool_name == "organon_activate":
-            uri = str(args.get("uri") or "")
             sid = str(args.get("session_id") or "mcp")
             offset = int(args.get("offset") or 1)
-            _, rendered, _ = tree.activate(uri, root=root, session_id=sid, offset=offset)
-            text = rendered
+            raw_uris = args.get("uris")
+            if isinstance(raw_uris, list) and raw_uris:
+                uri_list = [str(u) for u in raw_uris if str(u or "").strip()]
+                if args.get("uri"):
+                    single = str(args.get("uri")).strip()
+                    if single and single not in uri_list:
+                        uri_list.insert(0, single)
+                _, rendered, _ = tree.activate_batch(uri_list, root=root, session_id=sid, offset=offset)
+                text = rendered
+            else:
+                uri = str(args.get("uri") or "")
+                _, rendered, _ = tree.activate(uri, root=root, session_id=sid, offset=offset)
+                text = rendered
         elif tool_name == "organon_synapses":
             uri = args.get("uri")
             connect_to = args.get("connect_to")
             edge_kind = str(args.get("kind") or "explicit")
             do_disconnect = bool(args.get("disconnect"))
+            do_promote = bool(args.get("promote"))
+            do_list_staged = bool(args.get("list_staged"))
             reason = str(args.get("reason") or "explicit synapse")
             guard = str(args.get("guard") or "")
             syn = tree.synapses_for_root(root)
-            if uri and connect_to:
+            if do_list_staged:
+                staged = syn.list_candidate_antibodies()
+                lines = [f"Staged candidate antibodies ({len(staged)}):"]
+                for e in staged:
+                    lines.append(f"- `{e.source_uri}` -> `{e.target_uri}` ({e.reason})")
+                if not staged:
+                    lines.append("_(None)_")
+                text = "\n".join(lines)
+            elif uri and connect_to:
                 if do_disconnect:
                     removed = syn.disconnect(str(uri), str(connect_to))
                     text = f"Disconnected `{uri}` <-> `{connect_to}` (removed {removed} edge(s))"
+                elif do_promote:
+                    promoted = syn.promote_antibody(str(uri), str(connect_to))
+                    if promoted:
+                        text = f"Promoted staged candidate antibody to active: `{uri}` -> `{connect_to}`"
+                    else:
+                        text = f"No pending staged candidate antibody found for `{uri}` -> `{connect_to}`."
+                elif edge_kind == "candidate_antibody":
+                    syn.add_antibody(str(uri), str(connect_to), hazard=reason, guard=guard, staging=True)
+                    text = f"Staged candidate antibody (pending review): `{uri}` -> `{connect_to}` ({reason})"
                 elif edge_kind == "antibody":
                     syn.add_antibody(str(uri), str(connect_to), hazard=reason, guard=guard)
                     text = f"Registered immune antibody: `{uri}` -> `{connect_to}` ({reason})"

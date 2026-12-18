@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Tuple
 from ..amh_bridge import (
     amh_ingested_native_paths,
     amh_list_corrections,
+    amh_list_fleeting,
     amh_search,
     format_amh_results,
     is_amh_active,
@@ -197,6 +198,14 @@ class MemoryProvider:
                     summary="Live cross-AI durable corrections from AMH (HTTP / read-only FTS5 / BOOTSTRAP)",
                 )
             )
+            leaves.append(
+                LeafNode(
+                    uri="memory://amh/fleeting",
+                    branch=self.branch,
+                    title="AMH Fleeting Staging Inbox",
+                    summary="Unreviewed fleeting thoughts staged in AMH awaiting review/promotion",
+                )
+            )
 
         for node, _, _ in self._discover_memory_files(root=root).values():
             leaves.append(node)
@@ -355,6 +364,30 @@ class MemoryProvider:
                     )
                     return node, f"# AMH Cross-AI Correction ({cid})\n\n{c['summary']}"
             return None
+
+        if target == "amh/fleeting":
+            fl = amh_list_fleeting(limit=30, home=self.home)
+            items = fl["items"]
+            mode = fl["mode"]
+            if mode == "unavailable":
+                return None
+            lines = [f"# AMH Fleeting Staging Inbox (via {mode}, {len(items)} items)", ""]
+            for it in items:
+                meta = [f"kind={it['kind']}"]
+                if it.get("project"):
+                    meta.append(f"project={it['project']}")
+                if it.get("ts"):
+                    meta.append(it["ts"][:19])
+                lines.append(f"- `{it['id']}` [{', '.join(meta)}] {it['summary']}")
+            if not items:
+                lines.append("_(No pending fleeting thoughts.)_")
+            node = LeafNode(
+                uri="memory://amh/fleeting",
+                branch=self.branch,
+                title="AMH Fleeting Staging Inbox",
+                summary=f"{len(items)} pending fleeting record(s) via {mode}",
+            )
+            return node, "\n".join(lines)
 
         if target.startswith("search/"):
             q = target[len("search/") :]

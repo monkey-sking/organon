@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import pathlib
-from typing import Dict, List, Optional, Set, Tuple
+import re
+import time
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .immune import scan_retro_antibodies
 from .models import LeafNode, SynapseEdge
@@ -163,8 +165,21 @@ class OrganonTree:
         branch: Optional[str] = None,
         root: Optional[str | pathlib.Path] = None,
         limit: int = 8,
+        mode: str = "retrieval",
+        tags: Optional[Sequence[str]] = None,
+        path_prefix: Optional[str] = None,
+        since_days: Optional[float] = None,
     ) -> List[Tuple[int, LeafNode]]:
         r = self.resolve_root(root)
+        norm_mode = (mode or "retrieval").strip().lower()
+        if norm_mode not in ("retrieval", "qa"):
+            norm_mode = "retrieval"
+
+        req_tags = [t.strip().lstrip("#").lower() for t in (tags or []) if t and t.strip()]
+        norm_prefix = (path_prefix or "").strip().lower()
+        has_filters = bool(req_tags or norm_prefix or since_days is not None)
+        fetch_limit = max(limit * 4, 32) if has_filters else limit * 2
+
         targets = (
             [self.providers[branch]]
             if branch and branch in self.providers
@@ -172,7 +187,7 @@ class OrganonTree:
         )
         by_uri: Dict[str, Tuple[int, LeafNode]] = {}
         for prov in targets:
-            for sc, lf in prov.search(query, root=r, limit=limit * 2):  # type: ignore[attr-defined]
+            for sc, lf in prov.search(query, root=r, limit=fetch_limit):  # type: ignore[attr-defined]
                 prev = by_uri.get(lf.uri)
                 if prev is None or sc > prev[0]:
                     by_uri[lf.uri] = (sc, lf)
@@ -182,7 +197,7 @@ class OrganonTree:
             syn = self.synapses_for_root(r)
             known = self.all_known_leaves(r)
             syn.sync_fts_leaves(known)
-            fts_scores = syn.search_fts(query, branch=branch, limit=limit * 2)
+            fts_scores = syn.search_fts(query, branch=branch, limit=fetch_limit)
             known_map = {lf.uri: lf for lf in known}
             for u, bm25_val in fts_scores.items():
                 bonus = int(round(bm25_val * 2.0))
@@ -194,7 +209,95 @@ class OrganonTree:
         except Exception:
             pass
 
-        scored = sorted(by_uri.values(), key=lambda item: item[0], reverse=True)
+        cutoff_ts = (time.time() - float(since_days) * 86400.0) if since_days is not None else None
+        mount_map: Optional[Dict[str, pathlib.Path]] = None
+        if cutoff_ts is not None or req_tags:
+            mount_map = {
+                m.alias: m.path
+                for m in load_mounts(
+                    root=r,
+                    home=self.home,
+                    mounts_path=self.mounts_path,
+                    include_global=self.include_global_mounts,
+                )
+            }
+
+        def _resolve_leaf_file(leaf: LeafNode) -> Optional[pathlib.Path]:
+            if not leaf.path:
+                return None
+            fp = pathlib.Path(leaf.path)
+            if not fp.is_absolute():
+                if leaf.path.startswith("mount/") and mount_map is not None:
+                    parts = leaf.path.split("/", 2)
+                    m_base = mount_map.get(parts[1]) if len(parts) >= 2 else None
+                    if m_base is not None:
+                        fp = m_base if m_base.is_file() else (m_base / parts[2] if len(parts) == 3 else m_base)
+                    else:
+                        fp = r / fp
+                else:
+                    fp = r / fp
+            return fp
+
+        file_tag_cache: Dict[str, Set[str]] = {}
+        filtered: List[Tuple[int, LeafNode]] = []
+        for sc, lf in by_uri.values():
+            fp = _resolve_leaf_file(lf) if (req_tags or cutoff_ts is not None) else None
+            if req_tags:
+                leaf_tags = {t.strip().lstrip("#").lower() for t in (lf.tags or []) if t}
+                for m in re.findall(r"(?:^|[\s>:,;(\[])#([a-zA-Z0-9_\-\u4e00-\u9fff]+)", f"{lf.title} {lf.summary}"):
+                    leaf_tags.add(m.lower())
+                if fp is not None and not all(rt in leaf_tags for rt in req_tags):
+                    cache_key = str(fp)
+                    if cache_key not in file_tag_cache:
+                        ftags: Set[str] = set()
+                        try:
+                            head = fp.read_text(encoding="utf-8", errors="replace")[:2048]
+                            for m in re.findall(r"(?:^|[\s>:,;(\[])#([a-zA-Z0-9_\-\u4e00-\u9fff]+)", head, flags=re.M):
+                                ftags.add(m.lower())
+                            fm_m = re.match(r"^---\s*\n(.*?)\n---", head, flags=re.S)
+                            if fm_m:
+                                tm = re.search(r"^tags:\s*\[([^\]]+)\]", fm_m.group(1), flags=re.M)
+                                if tm:
+                                    for item in tm.group(1).split(","):
+                                        clean_t = item.strip().strip("\"'").lstrip("#").lower()
+                                        if clean_t:
+                                            ftags.add(clean_t)
+                        except OSError:
+                            pass
+                        file_tag_cache[cache_key] = ftags
+                    leaf_tags |= file_tag_cache[cache_key]
+                if not all(rt in leaf_tags for rt in req_tags):
+                    continue
+            if norm_prefix:
+                uri_l = lf.uri.lower()
+                path_l = (lf.path or "").lower()
+                if norm_prefix not in uri_l and norm_prefix not in path_l:
+                    continue
+            if cutoff_ts is not None:
+                if fp is None:
+                    continue
+                try:
+                    if os.path.getmtime(fp) < cutoff_ts:
+                        continue
+                except OSError:
+                    continue
+            filtered.append((sc, lf))
+
+        scored = sorted(filtered, key=lambda item: item[0], reverse=True)
+
+        if norm_mode == "qa" and scored:
+            real_hits = [
+                item
+                for item in scored
+                if not item[1].uri.startswith(("memory://search/", "memory://recall/"))
+            ]
+            if real_hits:
+                scored = real_hits
+            top_score = scored[0][0]
+            if top_score >= 30:
+                min_qa_score = max(int(top_score * 0.45), 15)
+                scored = [item for item in scored if item[0] >= min_qa_score]
+
         return scored[:limit]
 
     def activate(
@@ -205,6 +308,7 @@ class OrganonTree:
         record_hebbian: bool = True,
         top_k_synapses: int = 5,
         offset: int = 1,
+        _include_footer: bool = True,
     ) -> Tuple[Optional[LeafNode], str, List[SynapseEdge]]:
         if "://" not in uri:
             return None, f"Error: invalid Organon URI '{uri}' (expected <branch>://<target>).", []
@@ -303,17 +407,114 @@ class OrganonTree:
             )
 
         rendered = payload.rstrip()
+        if _include_footer:
+            if assoc_edges:
+                syn_lines = ["", "---", "[⚡ Organon Synapses — 关联叶子]"]
+                for e in assoc_edges:
+                    syn_lines.append(f"- `{e.target_uri}` (weight={e.weight:.2f}, {e.kind}: {e.reason})")
+                rendered = rendered + "\n" + "\n".join(syn_lines)
+            if antibodies:
+                ab_lines = ["", "[🛡️ Immune Antibodies — 免疫防坑记忆]"]
+                for ab in antibodies:
+                    ab_lines.append(f"- `{ab.target_uri}` (weight={ab.weight:.2f}, {ab.reason})")
+                rendered = rendered + "\n" + "\n".join(ab_lines)
+        return node, rendered, assoc_edges + antibodies
+
+    def activate_batch(
+        self,
+        uris: Sequence[str],
+        root: Optional[str | pathlib.Path] = None,
+        session_id: str = "default",
+        record_hebbian: bool = True,
+        top_k_synapses: int = 5,
+        offset: int = 1,
+        max_items: int = 10,
+    ) -> Tuple[List[LeafNode], str, List[SynapseEdge]]:
+        """Activate 1..N leaf URIs in one bounded round with deduplicated synapses & immune antibodies."""
+        cap = max(1, min(25, int(max_items)))
+        unique_uris: List[str] = []
+        seen: Set[str] = set()
+        for raw in uris:
+            u = str(raw or "").strip()
+            if u and u not in seen:
+                seen.add(u)
+                unique_uris.append(u)
+        truncated = len(unique_uris) > cap
+        batch = unique_uris[:cap]
+
+        if not batch:
+            return [], "Error: at least one leaf URI is required.", []
+        if len(batch) == 1 and not truncated:
+            node, rendered, edges = self.activate(
+                batch[0],
+                root=root,
+                session_id=session_id,
+                record_hebbian=record_hebbian,
+                top_k_synapses=top_k_synapses,
+                offset=offset,
+            )
+            return ([node] if node is not None else []), rendered, edges
+
+        nodes: List[LeafNode] = []
+        activated_uris: Set[str] = set()
+        sections: List[str] = []
+        merged_assoc: Dict[str, SynapseEdge] = {}
+        merged_ab: Dict[str, SynapseEdge] = {}
+
+        total = len(batch)
+        for idx, u in enumerate(batch, start=1):
+            node, body, edges = self.activate(
+                u,
+                root=root,
+                session_id=session_id,
+                record_hebbian=record_hebbian,
+                top_k_synapses=top_k_synapses,
+                offset=offset,
+                _include_footer=False,
+            )
+            if node is not None:
+                nodes.append(node)
+                activated_uris.add(node.uri)
+                sections.append(f"=== [{idx}/{total}] {node.uri} ===\n{body}")
+                for e in edges:
+                    if e.kind == "antibody":
+                        prev = merged_ab.get(e.target_uri)
+                        if prev is None or e.weight > prev.weight:
+                            merged_ab[e.target_uri] = e
+                    else:
+                        prev = merged_assoc.get(e.target_uri)
+                        if prev is None or e.weight > prev.weight:
+                            merged_assoc[e.target_uri] = e
+            else:
+                sections.append(f"=== [{idx}/{total}] {u} [NOT FOUND] ===\n{body}")
+
+        assoc_edges = sorted(
+            (e for u, e in merged_assoc.items() if u not in activated_uris),
+            key=lambda e: e.weight,
+            reverse=True,
+        )[: max(top_k_synapses, 6)]
+        antibodies = sorted(
+            (e for u, e in merged_ab.items() if u not in activated_uris),
+            key=lambda e: e.weight,
+            reverse=True,
+        )[:5]
+
+        header = f"# Organon Batch Activation ({len(nodes)}/{total} leaves)"
+        if truncated:
+            header += f" [capped at {cap} of {len(unique_uris)} requested URIs]"
+        parts = [header, "", "\n\n".join(sections)]
         if assoc_edges:
-            syn_lines = ["", "---", "[⚡ Organon Synapses — 关联叶子]"]
+            syn_lines = ["---", "[⚡ Organon Synapses — 批量合并关联叶子]"]
             for e in assoc_edges:
                 syn_lines.append(f"- `{e.target_uri}` (weight={e.weight:.2f}, {e.kind}: {e.reason})")
-            rendered = rendered + "\n" + "\n".join(syn_lines)
+            parts.append("\n".join(syn_lines))
         if antibodies:
-            ab_lines = ["", "[🛡️ Immune Antibodies — 免疫防坑记忆]"]
+            ab_lines = ["[🛡️ Immune Antibodies — 批量合并免疫防坑记忆]"]
             for ab in antibodies:
                 ab_lines.append(f"- `{ab.target_uri}` (weight={ab.weight:.2f}, {ab.reason})")
-            rendered = rendered + "\n" + "\n".join(ab_lines)
-        return node, rendered, assoc_edges + antibodies
+            parts.append("\n".join(ab_lines))
+
+        return nodes, "\n\n".join(parts), assoc_edges + antibodies
 
 
 DendriteTree = OrganonTree

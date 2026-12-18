@@ -496,6 +496,100 @@ def amh_ingested_native_paths(
     return ingested
 
 
+def amh_list_fleeting(
+    limit: int = 20,
+    home: Optional[pathlib.Path] = None,
+    base_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """List pending fleeting (staging inbox) memories from AMH (HTTP -> read-only FTS5 -> CLI)."""
+    http_url = _allow_http_bridge(home, base_url)
+    if http_url:
+        qs = urllib.parse.urlencode({"limit": str(int(limit))})
+        resp = _http_json(f"{http_url}/api/memory/fleeting?{qs}", timeout=1.5)
+        if resp is not None and isinstance(resp.get("items"), list):
+            items = []
+            for row in resp["items"][:limit]:
+                rid = str(row.get("id") or "")
+                text = str(row.get("text") or row.get("content") or "").strip()
+                if not text:
+                    continue
+                items.append(
+                    {
+                        "id": rid,
+                        "uri": f"memory://amh/fleeting/{rid}" if rid else "memory://amh/fleeting",
+                        "kind": str(row.get("kind") or row.get("metadata", {}).get("kind") or "note"),
+                        "project": str(row.get("project") or row.get("metadata", {}).get("project") or ""),
+                        "source": str(row.get("source") or ""),
+                        "ts": str(row.get("ts") or ""),
+                        "summary": text[:200],
+                    }
+                )
+            return {"mode": "http", "items": items}
+
+    # Read-only FTS5 index fallback (`entity_type = 'fleeting'`)
+    res = amh_search(
+        "",
+        entity_type="fleeting",
+        limit=limit,
+        home=home,
+        base_url=base_url,
+    )
+    if res["mode"] in ("http", "sqlite-ro"):
+        items = []
+        for row in res["items"][:limit]:
+            rid = str(row.get("entityId") or "")
+            content = str(row.get("content") or "").strip()
+            if not content:
+                continue
+            items.append(
+                {
+                    "id": rid,
+                    "uri": f"memory://amh/fleeting/{rid}" if rid else "memory://amh/fleeting",
+                    "kind": str(row.get("kind") or "note"),
+                    "project": str(row.get("project") or ""),
+                    "source": "",
+                    "ts": str(row.get("ts") or ""),
+                    "summary": content[:200],
+                }
+            )
+        return {"mode": res["mode"], "items": items}
+
+    amh_bin = resolve_amh_bin(home=home)
+    if amh_bin:
+        try:
+            proc = subprocess.run(
+                [amh_bin, "memory", "fleeting", "list", "--limit", str(int(limit)), "--json"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            if proc.returncode == 0:
+                parsed = json.loads(proc.stdout or "[]")
+                rows = parsed if isinstance(parsed, list) else parsed.get("items", [])
+                items = []
+                for row in rows[:limit]:
+                    rid = str(row.get("id") or "")
+                    text = str(row.get("text") or "").strip()
+                    if not text:
+                        continue
+                    items.append(
+                        {
+                            "id": rid,
+                            "uri": f"memory://amh/fleeting/{rid}" if rid else "memory://amh/fleeting",
+                            "kind": str(row.get("kind") or row.get("metadata", {}).get("kind") or "note"),
+                            "project": str(row.get("project") or row.get("metadata", {}).get("project") or ""),
+                            "source": str(row.get("source") or ""),
+                            "ts": str(row.get("ts") or ""),
+                            "summary": text[:200],
+                        }
+                    )
+                return {"mode": "cli", "items": items}
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+
+    return {"mode": "unavailable", "items": []}
+
+
 def amh_record(
     text: str,
     *,
@@ -503,10 +597,11 @@ def amh_record(
     project: str = "",
     tags: Optional[List[str]] = None,
     source: str = "organon",
+    fleeting: bool = False,
     home: Optional[pathlib.Path] = None,
     base_url: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Write a durable record back to AMH via sanctioned HTTP `/api/record` or CLI.
+    """Write a durable (or staged `fleeting=True`) record back to AMH via sanctioned HTTP `/api/record` or CLI.
 
     Never writes `~/.ai-memory/` files directly.
     """
@@ -522,17 +617,21 @@ def amh_record(
             "source": source,
             "kind": kind,
         }
+        if fleeting:
+            payload["fleeting"] = True
         if project:
             payload["project"] = project
         if tag_list:
             payload["tags"] = tag_list
         resp = _http_json(f"{http_url}/api/record", method="POST", payload=payload, timeout=3.0)
         if resp is not None and resp.get("ok") is True:
-            return {"ok": True, "mode": "http", "response": resp}
+            return {"ok": True, "mode": "http", "fleeting": fleeting, "response": resp}
 
     amh_bin = resolve_amh_bin(home=home)
     if amh_bin:
         cmd = [amh_bin, "record", clean_text, "--source", source, "--kind", kind]
+        if fleeting:
+            cmd.append("--fleeting")
         if project:
             cmd.extend(["--project", project])
         if tag_list:
@@ -542,7 +641,7 @@ def amh_record(
             if proc.returncode == 0:
                 # Keep ledger + index synced per AMH contract
                 subprocess.run([amh_bin, "sync"], capture_output=True, text=True, timeout=10)
-                return {"ok": True, "mode": "cli", "stdout": (proc.stdout or "").strip()}
+                return {"ok": True, "mode": "cli", "fleeting": fleeting, "stdout": (proc.stdout or "").strip()}
             return {
                 "ok": False,
                 "mode": "cli",

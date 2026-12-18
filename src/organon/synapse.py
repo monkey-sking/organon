@@ -406,10 +406,16 @@ class SynapseGraph:
         now: Optional[float] = None,
         min_prune_weight: float = 0.15,
         include_invalid: bool = False,
+        include_staged: bool = False,
     ) -> List[Dict[str, Any]]:
         """Return persisted edges with live decayed weight, half-life days, and bi-temporal status."""
         ts = float(now if now is not None else time.time())
-        where_clause = "" if include_invalid else "WHERE COALESCE(invalid_at, 0) = 0"
+        clauses = []
+        if not include_invalid:
+            clauses.append("COALESCE(invalid_at, 0) = 0")
+        if not include_staged:
+            clauses.append("kind != 'candidate_antibody'")
+        where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         try:
             with self._connect() as conn:
                 rows = conn.execute(
@@ -425,7 +431,7 @@ class SynapseGraph:
             base_w = float(r["base_weight"])
             fired_ts = float(r["last_fired_ts"])
             age_days = max(0.0, (ts - fired_ts) / 86400.0) if fired_ts > 0 else 0.0
-            if kind in ("antibody", "explicit"):
+            if kind in ("antibody", "candidate_antibody", "explicit"):
                 decayed = base_w
                 days_left: Optional[float] = None
             else:
@@ -850,30 +856,119 @@ class SynapseGraph:
         guard: str = "",
         weight: float = 1.25,
         now: Optional[float] = None,
+        staging: bool = False,
     ) -> None:
-        """Persist a long-lived inhibitory immune antibody linking a leaf to a pitfall/guard."""
+        """Persist an immune antibody (or staged `candidate_antibody` when `staging=True`)."""
         if source_uri == target_uri:
             return
         ts = float(now if now is not None else time.time())
-        reason = f"🛡️ {hazard}" + (f" | guard: {guard}" if guard else "")
+        kind = "candidate_antibody" if staging else "antibody"
+        prefix = "🧪 [staged] " if staging else "🛡️ "
+        reason = f"{prefix}{hazard}" + (f" | guard: {guard}" if guard else "")
 
         def _op(conn: sqlite3.Connection) -> None:
             conn.execute(
                 """
                 INSERT INTO synapses (source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason, invalid_at, invalid_reason)
-                VALUES (?, ?, 'antibody', ?, 0, ?, ?, 0, '')
+                VALUES (?, ?, ?, ?, 0, ?, ?, 0, '')
                 ON CONFLICT(source_uri, target_uri) DO UPDATE SET
-                    kind = 'antibody',
+                    kind = CASE WHEN synapses.kind = 'antibody' AND COALESCE(synapses.invalid_at, 0) = 0 THEN 'antibody' ELSE excluded.kind END,
                     base_weight = MAX(synapses.base_weight, excluded.base_weight),
                     last_fired_ts = excluded.last_fired_ts,
-                    reason = excluded.reason,
+                    reason = CASE WHEN synapses.kind = 'antibody' AND COALESCE(synapses.invalid_at, 0) = 0 AND excluded.kind = 'candidate_antibody' THEN synapses.reason ELSE excluded.reason END,
                     invalid_at = 0,
                     invalid_reason = ''
                 """,
-                (source_uri, target_uri, weight, ts, reason),
+                (source_uri, target_uri, kind, weight, ts, reason),
             )
 
         self._run_write(_op)
+
+    def list_candidate_antibodies(self) -> List[SynapseEdge]:
+        """List staged (`candidate_antibody`) entries waiting for human/prune review."""
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT source_uri, target_uri, kind, base_weight, coactivations, reason
+                    FROM synapses
+                    WHERE kind = 'candidate_antibody' AND COALESCE(invalid_at, 0) = 0
+                    ORDER BY last_fired_ts DESC
+                    """
+                ).fetchall()
+        except (sqlite3.OperationalError, OSError):
+            return []
+        return [
+            SynapseEdge(
+                source_uri=str(r["source_uri"]),
+                target_uri=str(r["target_uri"]),
+                kind=str(r["kind"]),
+                weight=round(float(r["base_weight"]), 3),
+                coactivations=int(r["coactivations"]),
+                reason=str(r["reason"]),
+            )
+            for r in rows
+        ]
+
+    def promote_antibody(
+        self,
+        source_uri: str,
+        target_uri: str,
+        now: Optional[float] = None,
+    ) -> int:
+        """Promote a staged `candidate_antibody` edge into an active immune `antibody`."""
+        ts = float(now if now is not None else time.time())
+
+        def _op(conn: sqlite3.Connection) -> int:
+            row = conn.execute(
+                """
+                SELECT reason FROM synapses
+                WHERE source_uri = ? AND target_uri = ? AND kind = 'candidate_antibody' AND COALESCE(invalid_at, 0) = 0
+                """,
+                (source_uri, target_uri),
+            ).fetchone()
+            if not row:
+                return 0
+            old_reason = str(row["reason"] or "")
+            if old_reason.startswith("🧪 [staged] "):
+                new_reason = "🛡️ " + old_reason[len("🧪 [staged] ") :]
+            elif old_reason.startswith("🛡️ "):
+                new_reason = old_reason
+            else:
+                new_reason = f"🛡️ {old_reason}"
+            cur = conn.execute(
+                """
+                UPDATE synapses
+                SET kind = 'antibody',
+                    last_fired_ts = ?,
+                    reason = ?,
+                    invalid_at = 0,
+                    invalid_reason = ''
+                WHERE source_uri = ? AND target_uri = ? AND kind = 'candidate_antibody' AND COALESCE(invalid_at, 0) = 0
+                """,
+                (ts, new_reason, source_uri, target_uri),
+            )
+            return cur.rowcount if cur.rowcount is not None else 0
+
+        return int(self._run_write(_op))
+
+    def discard_candidate_antibody(
+        self,
+        source_uri: str,
+        target_uri: str,
+        reason: str = "discarded",
+        now: Optional[float] = None,
+    ) -> int:
+        """Soft-invalidate a staged `candidate_antibody` without promoting it."""
+        return self.disconnect(
+            source_uri,
+            target_uri,
+            bidirectional=False,
+            kind="candidate_antibody",
+            reason=reason,
+            hard=False,
+            now=now,
+        )
 
     def disconnect(
         self,
@@ -1097,7 +1192,7 @@ class SynapseGraph:
 
             if valid_uris is not None:
                 cand_rows = conn.execute(
-                    "SELECT source_uri, target_uri FROM synapses WHERE kind != 'antibody'"
+                    "SELECT source_uri, target_uri FROM synapses WHERE kind NOT IN ('antibody', 'candidate_antibody')"
                 ).fetchall()
                 for r in cand_rows:
                     s_u = str(r["source_uri"])
@@ -1311,7 +1406,7 @@ class SynapseGraph:
         try:
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason FROM synapses WHERE source_uri = ? AND COALESCE(invalid_at, 0) = 0",
+                    "SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason FROM synapses WHERE source_uri = ? AND COALESCE(invalid_at, 0) = 0 AND kind != 'candidate_antibody'",
                     (uri,),
                 ).fetchall()
         except (sqlite3.OperationalError, OSError):

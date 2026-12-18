@@ -35,11 +35,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_search = sub.add_parser("search", help="Search leaves across all 5 branches or one branch")
     p_search.add_argument("query", help="Search query")
     p_search.add_argument("--branch", choices=["skill", "doc", "rule", "mcp", "memory"], help="Restrict to one branch")
+    p_search.add_argument("--mode", choices=["retrieval", "qa"], default="retrieval", help="Intent mode: retrieval (broad) or qa (precision-first)")
+    p_search.add_argument("--tag", dest="tags", action="append", default=[], help="Filter by tag (repeatable)")
+    p_search.add_argument("--path-prefix", dest="path_prefix", help="Filter by URI or file path substring")
+    p_search.add_argument("--since-days", dest="since_days", type=float, help="Only include file-backed leaves modified within N days")
     p_search.add_argument("--root", help="Repository root path")
     p_search.add_argument("--limit", type=int, default=8, help="Max results")
 
-    p_act = sub.add_parser("activate", help="Activate a leaf URI and spread activation to synapses & antibodies")
-    p_act.add_argument("uri", help="Leaf URI (e.g. skill://..., doc://...#heading, doc://mount/<alias>/..., rule://...)")
+    p_act = sub.add_parser("activate", help="Activate one or more leaf URIs and spread activation to synapses & antibodies")
+    p_act.add_argument("uris", nargs="+", help="One or more leaf URIs (e.g. skill://..., doc://...#heading, rule://...)")
     p_act.add_argument("--root", help="Repository root path")
     p_act.add_argument("--session", default="cli", help="Session ID for Hebbian co-activation")
     p_act.add_argument("--offset", type=int, default=1, help="1-based starting line offset for paginated leaves")
@@ -76,13 +80,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_role.add_argument("name", nargs="?", help="Role profile name (omit to list all roles)")
     p_role.add_argument("--root", help="Repository root path")
 
-    p_ab = sub.add_parser("antibody", help="Register a persistent immune antibody between a leaf and pitfall/guard")
-    p_ab.add_argument("source_uri", help="Source leaf URI")
-    p_ab.add_argument("--target", required=True, help="Target retro/doc/rule URI")
-    p_ab.add_argument("--hazard", required=True, help="Pitfall description")
+    p_ab = sub.add_parser("antibody", help="Register, stage, list, promote, or discard immune antibodies")
+    p_ab.add_argument("source_uri", nargs="?", help="Source leaf URI")
+    p_ab.add_argument("--target", help="Target retro/doc/rule URI")
+    p_ab.add_argument("--hazard", help="Pitfall description")
     p_ab.add_argument("--guard", default="", help="Mandatory guard script or check")
+    p_ab.add_argument("--staging", action="store_true", help="Stage as unreviewed candidate_antibody (does not fire until promoted)")
+    p_ab.add_argument("--list-staged", action="store_true", help="List pending staged candidate antibodies")
+    p_ab.add_argument("--promote", action="store_true", help="Promote staged candidate_antibody (source_uri -> --target) to active")
+    p_ab.add_argument("--discard", action="store_true", help="Soft-discard staged candidate_antibody (source_uri -> --target)")
     p_ab.add_argument("--root", help="Optional repository root path")
-    p_ab.add_argument("--sync-amh", action="store_true", help="Also write this antibody back to AMH durable ledger via HTTP/CLI")
+    p_ab.add_argument("--sync-amh", action="store_true", help="Also write this antibody back to AMH durable ledger (staged as fleeting when --staging)")
     p_ab.add_argument("--project", default="", help="Optional AMH project label when using --sync-amh")
 
     p_prune = sub.add_parser("prune", help="Sleep consolidation: prune decayed weak Hebbian synapses, probe sessions, or dead URIs")
@@ -284,8 +292,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "search":
-        hits = tree.search(args.query, branch=args.branch, root=args.root, limit=args.limit)
-        print(f"Matched {len(hits)} leaf(s) for '{args.query}':")
+        hits = tree.search(
+            args.query,
+            branch=args.branch,
+            root=args.root,
+            limit=args.limit,
+            mode=args.mode,
+            tags=args.tags or None,
+            path_prefix=args.path_prefix,
+            since_days=args.since_days,
+        )
+        mode_tag = f" [mode={args.mode}]" if args.mode != "retrieval" else ""
+        print(f"Matched {len(hits)} leaf(s) for '{args.query}'{mode_tag}:")
         for score, node in hits:
             print(f"  [{score:3d}] {node.uri}")
             if node.summary:
@@ -293,18 +311,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "activate":
-        node, rendered, _ = tree.activate(
-            args.uri,
+        if len(args.uris) == 1:
+            node, rendered, _ = tree.activate(
+                args.uris[0],
+                root=args.root,
+                session_id=args.session,
+                record_hebbian=not args.no_record,
+                offset=args.offset,
+            )
+            if node is None:
+                print(rendered, file=sys.stderr)
+                return 1
+            print(rendered)
+            return 0
+        nodes, rendered, _ = tree.activate_batch(
+            args.uris,
             root=args.root,
             session_id=args.session,
             record_hebbian=not args.no_record,
             offset=args.offset,
         )
-        if node is None:
-            print(rendered, file=sys.stderr)
-            return 1
         print(rendered)
-        return 0
+        return 0 if nodes else 1
 
     if args.command == "synapses":
         syn = tree.synapses_for_root(args.root)
@@ -345,24 +373,58 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "antibody":
-        tree.synapses_for_root(args.root).add_antibody(
-            args.source_uri, args.target, hazard=args.hazard, guard=args.guard
+        syn = tree.synapses_for_root(args.root)
+        if args.list_staged:
+            staged = syn.list_candidate_antibodies()
+            print(f"Staged candidate antibodies ({len(staged)}):")
+            for e in staged:
+                print(f"  - {e.source_uri} -> {e.target_uri} ({e.reason})")
+            return 0
+        if args.promote:
+            if not args.source_uri or not args.target:
+                print("Error: --promote requires <source_uri> and --target <target_uri>.", file=sys.stderr)
+                return 2
+            cnt = syn.promote_antibody(args.source_uri, args.target)
+            if cnt == 0:
+                print(f"No pending staged candidate antibody for {args.source_uri} -> {args.target}.", file=sys.stderr)
+                return 1
+            print(f"Promoted candidate antibody to active: {args.source_uri} -> {args.target}")
+            return 0
+        if args.discard:
+            if not args.source_uri or not args.target:
+                print("Error: --discard requires <source_uri> and --target <target_uri>.", file=sys.stderr)
+                return 2
+            cnt = syn.discard_candidate_antibody(args.source_uri, args.target)
+            if cnt == 0:
+                print(f"No pending staged candidate antibody for {args.source_uri} -> {args.target}.", file=sys.stderr)
+                return 1
+            print(f"Discarded staged candidate antibody: {args.source_uri} -> {args.target}")
+            return 0
+        if not args.source_uri or not args.target or not args.hazard:
+            print("Error: antibody requires <source_uri>, --target, and --hazard (or use --list-staged / --promote / --discard).", file=sys.stderr)
+            return 2
+        syn.add_antibody(
+            args.source_uri, args.target, hazard=args.hazard, guard=args.guard, staging=args.staging
         )
-        print(f"Registered immune antibody: {args.source_uri} -> {args.target}")
+        label = "Staged candidate antibody" if args.staging else "Registered immune antibody"
+        print(f"{label}: {args.source_uri} -> {args.target}")
         if args.sync_amh:
             guard_part = f" | Guard: {args.guard}" if args.guard else ""
-            rec_text = f"[Organon Antibody] {args.source_uri} -> {args.target}: {args.hazard}{guard_part}"
+            prefix_tag = "[Organon Staged Antibody]" if args.staging else "[Organon Antibody]"
+            rec_text = f"{prefix_tag} {args.source_uri} -> {args.target}: {args.hazard}{guard_part}"
             proj = args.project or (tree.resolve_root(args.root).name if args.root else "")
             res = amh_record(
                 rec_text,
                 kind="correction",
                 project=proj,
-                tags=["organon", "antibody"],
+                tags=["organon", "antibody"] + (["staging"] if args.staging else []),
                 source="organon",
+                fleeting=bool(args.staging),
                 home=tree.home,
             )
             if res.get("ok"):
-                print(f"Synced to AMH ({res.get('mode')})")
+                lane = " (fleeting)" if args.staging else ""
+                print(f"Synced to AMH{lane} ({res.get('mode')})")
             else:
                 print(f"Warning: AMH sync failed ({res.get('error')})", file=sys.stderr)
         return 0
