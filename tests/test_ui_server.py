@@ -31,6 +31,7 @@ from organon.ui_server import (
     build_launchd_plist,
     invalidate_ui_static_cache,
     probe_running_ui,
+    register_ui_workspace,
 )
 
 
@@ -125,12 +126,23 @@ class OrganonUIServerTestCase(unittest.TestCase):
         return _SocketPairHTTPConnection(client_sock, timeout=timeout)
 
     def _request_raw(self, method: str, path: str, body: bytes | None = None, headers: dict | None = None) -> tuple[int, bytes]:
+        status, _resp_headers, data = self._request_full(method, path, body=body, headers=headers)
+        return status, data
+
+    def _request_full(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        headers: dict | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
         conn = self._open_conn()
         try:
             conn.request(method, path, body=body, headers=headers or {})
             resp = conn.getresponse()
             data = resp.read()
-            return resp.status, data
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, resp_headers, data
         finally:
             conn.close()
 
@@ -843,6 +855,224 @@ class OrganonUIServerTestCase(unittest.TestCase):
         self.assertTrue(any(e["session_id"] == "atomic-s1" and e["uri"] == "doc://docs/fresh-cache-check.md" for e in evs))
         acts = syn.activations_since(since_ts=0.0, limit=20)
         self.assertTrue(any(a["session_id"] == "atomic-s1" and a["uri"] == "doc://docs/fresh-cache-check.md" for a in acts))
+
+    def test_security_guards_host_origin_fetch_site_content_type_and_options(self) -> None:
+        syn = self.tree.synapses_for_root(self.repo)
+        port_suffix = f":{self.port}" if self._tcp_mode else ""
+        valid_origin = f"http://127.0.0.1{port_suffix}"
+
+        # 1. Valid loopback Hosts + same-origin Origin + Sec-Fetch-Site succeed
+        for valid_host in (f"127.0.0.1{port_suffix}", f"localhost{port_suffix}", f"[::1]{port_suffix}"):
+            status, _ = self._request_raw(
+                "GET",
+                "/api/health",
+                headers={
+                    "Host": valid_host,
+                    "Origin": f"http://{valid_host}",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+            )
+            self.assertEqual(status, 200, f"Expected 200 for valid loopback Host={valid_host}")
+
+        status_none, _ = self._request_raw(
+            "GET",
+            "/api/snapshot",
+            headers={"Host": f"127.0.0.1{port_suffix}", "Sec-Fetch-Site": "none"},
+        )
+        self.assertEqual(status_none, 200)
+
+        # 2. Spoofed Host rejected with 403 on GET and POST
+        rebind_host = f"rebind.example.invalid{port_suffix}"
+        st_get, _ = self._request_raw("GET", "/api/snapshot", headers={"Host": rebind_host})
+        self.assertEqual(st_get, 403)
+        st_health, _ = self._request_raw("GET", "/api/health", headers={"Host": rebind_host})
+        self.assertEqual(st_health, 403)
+
+        if self._tcp_mode:
+            st_wrong_port, _ = self._request_raw("GET", "/api/snapshot", headers={"Host": f"127.0.0.1:{self.port + 1}"})
+            self.assertEqual(st_wrong_port, 403)
+            st_no_port, _ = self._request_raw("GET", "/api/snapshot", headers={"Host": "127.0.0.1"})
+            self.assertEqual(st_no_port, 403)
+
+        # 3. Cross-origin Origin and Sec-Fetch-Site rejected with 403 (and no permissive CORS)
+        for bad_origin in ("https://example.invalid", "null", "http://127.0.0.1:9999", f"https://127.0.0.1{port_suffix}"):
+            st_orig, hdrs_orig, _ = self._request_full(
+                "GET",
+                "/api/snapshot",
+                headers={"Host": f"127.0.0.1{port_suffix}", "Origin": bad_origin},
+            )
+            self.assertEqual(st_orig, 403, f"Expected 403 for Origin={bad_origin}")
+            self.assertNotIn("access-control-allow-origin", hdrs_orig)
+
+        for bad_site in ("cross-site", "same-site"):
+            st_site, _ = self._request_raw(
+                "GET",
+                "/api/snapshot",
+                headers={"Host": f"127.0.0.1{port_suffix}", "Sec-Fetch-Site": bad_site},
+            )
+            self.assertEqual(st_site, 403, f"Expected 403 for Sec-Fetch-Site={bad_site}")
+
+        # 4. OPTIONS preflight: cross-origin rejected (403), same-origin returns 204 without CORS headers
+        st_opt_bad, hdrs_opt_bad, _ = self._request_full(
+            "OPTIONS",
+            "/api/antibody",
+            headers={"Host": f"127.0.0.1{port_suffix}", "Origin": "https://example.invalid"},
+        )
+        self.assertEqual(st_opt_bad, 403)
+        self.assertNotIn("access-control-allow-origin", hdrs_opt_bad)
+
+        st_opt_ok, hdrs_opt_ok, _ = self._request_full(
+            "OPTIONS",
+            "/api/antibody",
+            headers={"Host": f"127.0.0.1{port_suffix}", "Origin": valid_origin},
+        )
+        self.assertEqual(st_opt_ok, 204)
+        self.assertNotIn("access-control-allow-origin", hdrs_opt_ok)
+
+        # 5. Cross-origin text/plain POST with spoofed Host rejected with 403/415 and zero DB mutation
+        ab_body = json.dumps(
+            {
+                "source_uri": "doc://docs/sync-engine.md",
+                "target_uri": "skill://wal-doctor",
+                "hazard": "CSRF injected hazard",
+            }
+        ).encode("utf-8")
+        st_csrf, _ = self._request_raw(
+            "POST",
+            "/api/antibody",
+            body=ab_body,
+            headers={
+                "Host": rebind_host,
+                "Origin": "https://example.invalid",
+                "Content-Type": "text/plain",
+                "Content-Length": str(len(ab_body)),
+            },
+        )
+        self.assertIn(st_csrf, (403, 415))
+        self.assertEqual(syn.all_stored_edges(), [])
+
+        # 6. Non-JSON Content-Type rejected with 415 across all POST endpoints with zero DB mutation
+        post_cases = [
+            ("/api/antibody", ab_body),
+            ("/api/promote", json.dumps({"source_uri": "doc://docs/sync-engine.md", "target_uri": "skill://wal-doctor"}).encode("utf-8")),
+            ("/api/prune", json.dumps({"prune_orphans": True}).encode("utf-8")),
+            ("/api/disconnect", json.dumps({"source_uri": "doc://docs/sync-engine.md", "target_uri": "skill://wal-doctor"}).encode("utf-8")),
+            ("/api/amh/record", json.dumps({"text": "untrusted memory"}).encode("utf-8")),
+        ]
+        for endpoint, payload in post_cases:
+            for bad_ct in ("text/plain", "text/plain; charset=utf-8", "application/x-www-form-urlencoded"):
+                st_ct, _ = self._request_raw(
+                    "POST",
+                    endpoint,
+                    body=payload,
+                    headers={
+                        "Host": f"127.0.0.1{port_suffix}",
+                        "Origin": valid_origin,
+                        "Content-Type": bad_ct,
+                        "Content-Length": str(len(payload)),
+                    },
+                )
+                self.assertEqual(st_ct, 415, f"Expected 415 for {endpoint} with Content-Type={bad_ct}")
+            # Missing Content-Type also returns 415
+            st_no_ct, _ = self._request_raw(
+                "POST",
+                endpoint,
+                body=payload,
+                headers={
+                    "Host": f"127.0.0.1{port_suffix}",
+                    "Origin": valid_origin,
+                    "Content-Length": str(len(payload)),
+                },
+            )
+            self.assertEqual(st_no_ct, 415, f"Expected 415 for {endpoint} with missing Content-Type")
+
+        self.assertEqual(syn.all_stored_edges(), [])
+
+    def test_security_workspace_root_allowlist_and_cli_reuse(self) -> None:
+        outside_repo = self.base / "outside-secret-repo"
+        outside_repo.mkdir(parents=True)
+        secret_marker = "OUTSIDE_SECRET_MARKER_99123"
+        (outside_repo / "README.md").write_text(f"# Secret\n{secret_marker}\n", encoding="utf-8")
+
+        q_root = urllib.parse.quote(str(outside_repo), safe="")
+        port_suffix = f":{self.port}" if self._tcp_mode else ""
+
+        # Spoofed Host + outside root -> 403, no secret leaked
+        st_rebind, raw_rebind = self._request_raw(
+            "GET",
+            f"/api/inspect?uri=doc%3A%2F%2FREADME.md&root={q_root}",
+            headers={
+                "Host": f"rebind.example.invalid{port_suffix}",
+                "Origin": "https://example.invalid",
+            },
+        )
+        self.assertEqual(st_rebind, 403)
+        self.assertNotIn(secret_marker, raw_rebind.decode("utf-8", errors="replace"))
+
+        # Valid loopback Host + unapproved outside root -> 403, no secret leaked
+        st_unapproved, raw_unapproved = self._request_raw(
+            "GET",
+            f"/api/inspect?uri=doc%3A%2F%2FREADME.md&root={q_root}",
+        )
+        self.assertEqual(st_unapproved, 403)
+        self.assertNotIn(secret_marker, raw_unapproved.decode("utf-8", errors="replace"))
+
+        st_snap_unapproved, _ = self._request_raw("GET", f"/api/snapshot?root={q_root}")
+        self.assertEqual(st_snap_unapproved, 403)
+
+        # POST with unapproved root -> 403 and zero edges inserted
+        post_body = json.dumps(
+            {
+                "root": str(outside_repo),
+                "source_uri": "doc://README.md",
+                "target_uri": "skill://wal-doctor",
+                "hazard": "outside mutation",
+            }
+        ).encode("utf-8")
+        st_post_unapproved, _ = self._request_raw(
+            "POST",
+            "/api/antibody",
+            body=post_body,
+            headers={"Content-Type": "application/json", "Content-Length": str(len(post_body))},
+        )
+        self.assertEqual(st_post_unapproved, 403)
+        self.assertEqual(self.tree.synapses_for_root(outside_repo).all_stored_edges(), [])
+
+        # CLI reuse registers workspace root -> now inspect & workspaces allow it
+        register_ui_workspace(outside_repo, home=self.home)
+        inspected = self._get_json(f"/api/inspect?uri=doc%3A%2F%2FREADME.md&root={q_root}")
+        self.assertIn(secret_marker, inspected["rendered"])
+
+        ws = self._get_json("/api/workspaces")
+        ws_roots = {w["root"] for w in ws["workspaces"]}
+        self.assertIn(str(outside_repo.resolve()), ws_roots)
+
+    def test_ui_html_esc_escapes_quotes_and_prevents_attribute_breakout(self) -> None:
+        status, raw = self._request_raw("GET", "/")
+        self.assertEqual(status, 200)
+        html = raw.decode("utf-8")
+
+        m = re.search(r"function esc\(str\)\s*\{(?P<body>[^}]*)\}", html)
+        self.assertIsNotNone(m, "esc(str) helper not found in index.html")
+        esc_body = m.group("body")
+        self.assertNotIn("innerHTML", esc_body)
+        for entity in ("&amp;", "&lt;", "&gt;", "&quot;", "&#39;"):
+            self.assertIn(entity, esc_body)
+
+        # Persist quote-breakout marker via POST /api/antibody and confirm snapshot returns it verbatim
+        payload_hazard = 'INERT" data-injected="MARKER'
+        res = self._post_json(
+            "/api/antibody",
+            {
+                "source_uri": "doc://docs/sync-engine.md",
+                "target_uri": "skill://wal-doctor",
+                "hazard": payload_hazard,
+            },
+        )
+        self.assertEqual(res["status"], "ok")
+        snap = self._get_json("/api/snapshot")
+        ab_hazards = [a["hazard"] for a in snap["distill"]["antibodies"]]
+        self.assertIn(payload_hazard, ab_hazards)
 
 
 if __name__ == "__main__":
