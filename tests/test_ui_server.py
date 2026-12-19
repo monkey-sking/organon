@@ -213,6 +213,37 @@ class OrganonUIServerTestCase(unittest.TestCase):
         ext_refs = re.findall(r'<(?:script|link)\b[^>]*(?:src|href)=["\']https?://', html, flags=re.IGNORECASE)
         self.assertEqual(ext_refs, [])
 
+    def test_html_includes_accessibility_error_guards_and_mobile_breakpoints(self) -> None:
+        status, raw = self._request_raw("GET", "/")
+        self.assertEqual(status, 200)
+        html = raw.decode("utf-8")
+
+        for token in (
+            'class="skip-link"',
+            '<h1 class="brand-title">',
+            'role="tab"',
+            'aria-selected=',
+            'role="tabpanel"',
+            'role="dialog"',
+            'aria-modal="true"',
+            'aria-labelledby="drawerUri"',
+            'role="status"',
+            'aria-live="polite"',
+            'id="sseLiveRegion"',
+            'id="statusBanner"',
+            'id="sseReconnectBtn"',
+            'function apiRequest(',
+            'function armInlineConfirm(',
+            'function runGuardedMutation(',
+            'retro-row-trigger',
+            '@media (max-width: 768px)',
+            '@media (max-width: 480px)',
+            '100dvh',
+            'var(--bg-subtle)',
+        ):
+            self.assertIn(token, html)
+        self.assertNotIn("var(--bg-soft)", html)
+
     def test_offline_threejs_static_asset_serving_gzip_and_traversal_guard(self) -> None:
         status, raw = self._request_raw("GET", "/assets/three.organon.min.js")
         self.assertEqual(status, 200)
