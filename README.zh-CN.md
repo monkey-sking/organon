@@ -134,7 +134,7 @@ sequenceDiagram
 | **先天结构突触** | `innate` | 自动扫描正文中的 `skill://` / `doc://` / `rule://` URI、文件路径、技能名与领域概念共现 | 实时计算，随源码/文档更新 |
 | **赫布共激活突触** | `hebbian` | 同一 `session_id` 在 30 分钟窗口内先后激活两个叶子（通过 `orgn activate` 或无感 `orgn tap`），自动双向强化权重 | 14 天半衰期衰减，弱边由 `orgn prune` 清理 |
 | **显式业务突触** | `explicit` | 通过 `orgn synapses A --connect B` 手动焊接或在 Web UI 中一键升格 | 持久保留；`--disconnect` 默认执行双时态软退役（保留 `invalid_at` / `invalid_reason` 审计记录） |
-| **免疫抗体突触** | `antibody` | 自动扫描 `retro*` / `postmortem*` / `incident*` / `.agents/antibodies.json` 或 `orgn antibody` 注册 | 永久免疫记忆，睡眠修剪不删（复盘归档或 `--disconnect` 可退役） |
+| **免疫抗体突触** | `antibody` | 自动扫描文档目录、顶层 `retro/`/`retros/`/`postmortems/`/`incidents/` 与 `retro` 挂载中的 `retro*` / `postmortem*` / `incident*` 文件，以及 `.agents/antibodies.json` 或 `orgn antibody` 注册 | 永久免疫记忆，睡眠修剪不删（复盘归档或 `--disconnect` 可退役） |
 
 ---
 
@@ -194,10 +194,10 @@ flowchart LR
 | 分枝前缀 | 自动发现源（跨 AI 宿主通用兼容） | URI 示例 |
 | --- | --- | --- |
 | `skill://` | `<repo>/.{agents,claude,cursor,codex,gemini}/skills`、`skill` 挂载源、`~/.config/organon/skills`、`~/.config/magpie/library/skills`、`~/.agents/skills`、`~/.gemini/{config/skills,config/plugins/*/skills,antigravity/builtin/skills}`、`~/.claude/{skills,plugins/*/skills}`、`~/.codex/skills`、`~/.cursor/skills`、`~/.codebuddy/skills`、`~/.workbuddy/skills`、`~/.config/opencode/skills`、`~/.dsh/skills`（激活时自动列出附属 `scripts/`、`references/`、`assets/`、`templates/`，支持 250 行 `--offset` 分页） | `skill://code-review` |
-| `doc://` | `<repo>/{docs,Docs,doc,documentation,specs,rfcs,adr,adrs,wiki,design}/`、Monorepo `{packages,apps,crates,services}/*/docs/`、顶层 `README*.md`/`ARCHITECTURE.md`/`DESIGN.md`/`CONTRIBUTING.md`/`CHANGELOG.md`、`retro/`/`postmortems/`/`incidents/` 及 `doc`/`retro` 外部挂载（自动跳过 `archive`/`deprecated`/`legacy`，支持 200 行 `--offset` 分页） | `doc://docs/architecture.md#Auth`<br>`doc://mount/vault/arch.md` |
+| `doc://` | `<repo>/{docs,Docs,doc,documentation,specs,rfcs,adr,adrs,wiki,design}/`、Monorepo `{packages,apps,crates,services}/*/docs/`、顶层 `README*.md`/`ARCHITECTURE.md`/`DESIGN.md`/`CONTRIBUTING.md`/`CHANGELOG.md` 及 `doc`/`retro` 外部挂载（自动跳过 `archive`/`deprecated`/`legacy`，支持 200 行 `--offset` 分页） | `doc://docs/architecture.md#Auth`<br>`doc://mount/vault/arch.md` |
 | `rule://` | `<repo>/{AGENTS,CLAUDE,GEMINI,CODEBUDDY,CURSOR}.md`（唯一归属 `rule://` 不与 `doc://` 重复，支持 `#heading` 切片与 200 行封顶）、`.cursorrules`、`.windsurfrules`、`.clinerules`（文件或目录）、`.github/copilot-instructions.md`、`<repo>/.{agents,claude,cursor,windsurf,roo}/rules/*.{md,mdc}`、各宿主全局规则文件与 `~/.{gemini/config,claude,cursor}/rules` 及 `rule` 外部挂载 | `rule://CLAUDE.md#Security`<br>`rule://mount/dsh/policy.md` |
 | `mcp://` | `<repo>/.mcp.json`、`<repo>/.cursor/mcp.json`、`~/.config/magpie/library.json`、`~/.config/mcp-meta/servers.json`，以及 Antigravity、Cursor、Claude、CodeBuddy（`.codebuddy/mcp.json` 与 `.codebuddy/.mcp.json`）、WorkBuddy、OpenCode 独立 MCP 配置（自动脱敏 `env`/密钥） | `mcp://github` |
-| `memory://` | `~/.ai-memory/BOOTSTRAP.md`（`memory://bootstrap[#L<n>]`）、`ai-memory-hub search`（`memory://search/<q>`）、`ai-memory-hub capture recall`（`memory://recall/<q>`）、各宿主原生记忆文件（`~/.claude/projects/*/memory/*.md` 自动按当前 `--root` 仓库加权防串台，以及 WorkBuddy、Cursor、CodeBuddy、Antigravity 的 `memory://host/<host>/...`）及 `memory` 外部挂载 | `memory://bootstrap`<br>`memory://recall/auth`<br>`memory://mount/mnemon/hot.md` |
+| `memory://` | `~/.ai-memory/BOOTSTRAP.md`（`memory://bootstrap[#L<n>]`）、AMH 跨 AI 纠错流（`memory://amh/corrections`、`memory://amh/correction/<id>`）与瞬时暂存收件箱（`memory://amh/fleeting`）、`ai-memory-hub search`（`memory://search/<q>`）、`ai-memory-hub capture recall`（`memory://recall/<q>`）、各宿主原生记忆文件（`~/.claude/projects/*/memory/*.md` 自动按当前 `--root` 仓库加权防串台，以及 WorkBuddy、Cursor、CodeBuddy、Antigravity 的 `memory://host/<host>/...`）及 `memory` 外部挂载 | `memory://bootstrap`<br>`memory://amh/corrections`<br>`memory://amh/fleeting`<br>`memory://recall/auth`<br>`memory://mount/mnemon/hot.md` |
 
 ---
 
@@ -288,21 +288,28 @@ orgn mount remove vault [--branch doc] [--repo --root /path/to/repo]
 ### 3. CLI 常用命令（`organon` / 短别名 `orgn`）
 
 ```bash
+# 查看已安装的 CLI 版本
+orgn --version
+
 # L0：查看任意仓库的树干规模、挂载源与突触数量（/tmp 探针目录自动隔离数据库）
 orgn tree --root /path/to/repo
 
 # L1：跨五分支 FTS5 BM25 混合稀疏搜索（支持中英文，同时召回当前仓库与全局 mount 挂载源）
 orgn search "auth token" --root /path/to/repo --limit 8
-orgn search "architecture" --branch doc --root /path/to/repo
+orgn search "architecture" --branch doc --mode qa --tag auth --path-prefix docs/ --since-days 30 --root /path/to/repo
 
-# L2：激活叶子正文（支持外部挂载 URI、合法软链、--offset 分页与 --no-record 静默读取）+ 触发免疫抗体
+# L2：激活一个或多个叶子正文（支持外部挂载 URI、合法软链、--offset 分页与 --no-record 静默读取）+ 触发免疫抗体
 orgn activate "doc://docs/architecture.md#Auth" --root /path/to/repo --session auth-fix --offset 1
 orgn activate "doc://mount/vault/architecture.md#Sync" --root /path/to/repo --no-record
 
-# 查看、显式建立或双时态软解绑业务突触与免疫抗体
+# 查看、显式建立或双时态软解绑业务突触与免疫抗体（支持暂存审核与 AMH 写回）
 orgn synapses "doc://docs/api.md" --root /path/to/repo
 orgn synapses "doc://docs/api.md" --connect "rule://AGENTS.md" --reason "API contract rule"
-orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --hazard "Token leak in logs" --guard "npm test"
+orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --hazard "Token leak in logs" --guard "npm test" [--root /path/to/repo] [--sync-amh --project my-repo]
+orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --hazard "Candidate pitfall" --staging
+orgn antibody --list-staged [--root /path/to/repo]
+orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --promote
+orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --discard
 orgn synapses "doc://docs/api.md" --disconnect "rule://AGENTS.md" [--one-way]
 
 # 社会岗位上岗简报（含五层权限边界、按岗位隔离的 MCP 工具组与无人值守睡眠契约）
@@ -310,7 +317,7 @@ orgn role --root /path/to/repo
 orgn role builder --root /path/to/repo
 
 # 知识向上蒸馏审计（识别待升级为门禁的复盘、AMH /correction 纠错升格候选与高频共激活突触）
-orgn distill --root /path/to/repo
+orgn distill --root /path/to/repo [--json]
 
 # 人体夜间睡眠修剪（清理过期赫布边、按会话清理探针残留、回收已删死边，永久保留抗体）
 orgn prune --min-weight 0.15 --max-age-days 14
@@ -328,13 +335,14 @@ docs-meta search "auth" --root /path/to/repo     # docs-meta list|search|section
 执行 `orgn hosts --install` 时会自动为 **Antigravity**（`~/.gemini/config/plugins/organon-tap/{plugin.json,hooks.json}`）和 **Claude Code**（`~/.claude/settings.json`）幂等安装无感 Hooks：
 
 - **`orgn tap --source <host> --event post-tool|pre-compact`**：在原生文件读取或 MCP 调用完成后从 stdin 读取 hook JSON，自动映射为标准 Organon URI 并写入 `SynapseGraph` 与 `telemetry_events`，**零额外工具调用**即可让赫布突触、Live Flow 和真实回放持续生长；在 `pre-compact` 时自动记录 `memory://pre-compact` 活跃上下文快照。
-- **`orgn hook recall --source <host> [--root <repo>]`**：挂在 `UserPromptSubmit` 阶段，在 Agent 动笔前自动注入精简的 `[Organon Auto-Recall]` 提示（`🛡️` 命中抗体 + `⚡` 关联规则/文档/技能）。
+- **`orgn hook recall --source <host> [--root <repo>] [--tier frontier|standard] [--min-score <n>]`**：挂在 `UserPromptSubmit` 阶段，在 Agent 动笔前自动注入精简的 `[Organon Auto-Recall]` 提示（`🛡️` 命中抗体 + `⚡` 关联规则/文档/技能），支持按模型能力分档（`--tier`，环境变量 `ORGANON_RECALL_TIER`）与自定义最低分阈值（`--min-score`）。
 
 ### 5. 本地可视化控制台（`orgn ui`）
 
 ```bash
 orgn ui --root /path/to/repo
-orgn ui --root /path/to/repo --port 8765 --no-open
+orgn ui --root /path/to/repo --port 8765 --no-open [--no-reuse] [--strict-port] [--idle-timeout 300]
+orgn ui service status   # 后台常驻服务管理：install|status|restart|uninstall
 ```
 
 启动零依赖本地 Web 控制台（监听 `127.0.0.1`，支持中/英双语与浅色/深色/自动主题），包含三大核心面板：
@@ -398,7 +406,7 @@ Organon 可 100% 独立运行；若本机同时安装了 [AI Memory Hub (`amh`)]
 
 - **Organon = 读侧 / 注意力平面**：`L0→L1→L2` 稀疏上下文路由、赫布突触、复盘免疫抗体、单入口 `mcp-meta` 代理。
 - **AMH = 写侧 / 状态与协作平面**：跨 AI 持久记忆账本、对话捕获、Radio、任务、工作流、Dispatch 派单与主控制台。
-- **毫秒级读通道与原生记忆去重**：`memory://search/<q>`、`memory://recall/<q>`、`memory://amh/corrections` 与 `orgn distill` 优先走 AMH `GET /api/fts` → 只读 `search-index.db` → CLI 三级回退，并自动跳过已被 AMH 合并的宿主原生记忆文件。
+- **毫秒级读通道与原生记忆去重**：`memory://search/<q>`、`memory://recall/<q>`、`memory://amh/corrections`、`memory://amh/fleeting` 与 `orgn distill` 优先走 AMH `GET /api/fts` → 只读 `search-index.db` → CLI 三级回退，并自动跳过已被 AMH 合并的宿主原生记忆文件。
 - **合规写回闭环**：`orgn antibody ... --sync-amh` 与 `POST /api/amh/record` 通过 AMH 的 `POST /api/record`（或 `ai-memory-hub record && sync`）写回账本，绝不直接改写 `~/.ai-memory/` 下的底层文件。
 
 ### 9. 环境变量
