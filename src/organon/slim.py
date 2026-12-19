@@ -16,6 +16,7 @@ import shutil
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from .amh_bridge import resolve_amh_dir
 from .hosts import (
     BLOCK_RE,
     MEMORY_STARTUP_RE,
@@ -280,8 +281,9 @@ def audit_bloat(
         )
 
     # 4. Memory & host bootstrap audit
-    full_mem_file = h / ".ai-memory" / "MEMORY.md"
-    boot_mem_file = h / ".ai-memory" / "BOOTSTRAP.md"
+    amh_dir = resolve_amh_dir(home)
+    full_mem_file = amh_dir / "MEMORY.md"
+    boot_mem_file = amh_dir / "BOOTSTRAP.md"
     full_mem_bytes = full_mem_file.stat().st_size if full_mem_file.is_file() else 0
     boot_mem_bytes = boot_mem_file.stat().st_size if boot_mem_file.is_file() else 0
 

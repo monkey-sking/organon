@@ -12,6 +12,8 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from .amh_bridge import resolve_amh_dir
+
 ORGANON_START = "<!-- ORGANON_CONTEXT_OS v1 -->"
 ORGANON_END = "<!-- /ORGANON_CONTEXT_OS -->"
 
@@ -192,7 +194,7 @@ def default_host_targets(home: Optional[pathlib.Path] = None) -> List[HostTarget
         HostTarget("codebuddy", h / ".codebuddy" / "CODEBUDDY.md"),
         HostTarget("dsh", h / ".dsh" / "AGENTS.md"),
         HostTarget("opencode", h / ".config" / "opencode" / "AGENTS.md"),
-        HostTarget("codex-app", h / ".ai-memory" / "tools" / "codex-app-shared-memory.md"),
+        HostTarget("codex-app", resolve_amh_dir(home) / "tools" / "codex-app-shared-memory.md"),
     ]
 
 
