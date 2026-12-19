@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import sys
 from typing import List, Optional
 
@@ -165,6 +166,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(raw_argv)
 
+    explicit_root = getattr(args, "root", None)
+    if explicit_root is not None:
+        root_path = pathlib.Path(explicit_root).expanduser()
+        if not root_path.exists() or not root_path.is_dir():
+            print(f"Error: --root directory does not exist: {explicit_root}", file=sys.stderr)
+            return 2
+
     if args.command == "serve":
         with_proxy: Optional[bool] = True if args.with_proxy else (False if args.no_proxy else None)
         serve_stdio(with_proxy=with_proxy, proxy_config=args.config)
@@ -218,14 +226,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "slim":
         if args.restore:
             res = restore_slim(backup_id=args.backup_id)
+            ok = res.get("status") == "restored"
             if args.json:
                 print(json.dumps(res, indent=2, ensure_ascii=False))
-            elif res["status"] == "restored":
+            elif ok:
                 print(f"Restored backup {res['backup_id']} ({res['restored_items']} item(s) rolled back).")
             else:
                 print(f"Error: {res['message']}", file=sys.stderr)
-                return 1
-            return 0
+            return 0 if ok else 1
 
         if args.apply:
             inc_skills = bool(args.skills or args.all)
@@ -250,6 +258,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "ui":
+        if not (0 <= args.port <= 65535):
+            print(f"Error: --port must be between 0 and 65535 (got {args.port}).", file=sys.stderr)
+            return 2
         ui_args = list(getattr(args, "ui_args", []) or [])
         if ui_args:
             if ui_args[0] == "service":
@@ -335,6 +346,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if nodes else 1
 
     if args.command == "synapses":
+        if (args.connect_to or args.disconnect_from) and not args.uri:
+            print("Error: --connect and --disconnect require a source <uri>.", file=sys.stderr)
+            return 2
         syn = tree.synapses_for_root(args.root)
         if args.uri and args.disconnect_from:
             removed = syn.disconnect(

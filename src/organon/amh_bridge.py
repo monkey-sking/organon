@@ -629,7 +629,31 @@ def amh_record(
             payload["tags"] = tag_list
         resp = _http_json(f"{http_url}/api/record", method="POST", payload=payload, timeout=3.0)
         if resp is not None and resp.get("ok") is True:
-            return {"ok": True, "mode": "http", "fleeting": fleeting, "response": resp}
+            if resp.get("synced") is True:
+                return {"ok": True, "mode": "http", "fleeting": fleeting, "synced": True, "response": resp}
+            sync_resp = _http_json(f"{http_url}/api/sync", method="POST", payload={}, timeout=5.0)
+            if sync_resp is not None and sync_resp.get("ok") is True:
+                return {
+                    "ok": True,
+                    "mode": "http",
+                    "fleeting": fleeting,
+                    "synced": True,
+                    "response": resp,
+                    "sync_response": sync_resp,
+                }
+            sync_err = (
+                str(sync_resp.get("error"))
+                if isinstance(sync_resp, dict) and sync_resp.get("error")
+                else "POST /api/sync failed or did not return ok=true"
+            )
+            return {
+                "ok": True,
+                "mode": "http",
+                "fleeting": fleeting,
+                "synced": False,
+                "sync_error": sync_err,
+                "response": resp,
+            }
 
     amh_bin = resolve_amh_bin(home=home)
     if amh_bin:

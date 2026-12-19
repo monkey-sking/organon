@@ -16,7 +16,15 @@ import shutil
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from .hosts import BLOCK_RE, MEMORY_STARTUP_RE, ORGANON_BLOCK, _apply_to_text, default_host_targets
+from .hosts import (
+    BLOCK_RE,
+    MEMORY_STARTUP_RE,
+    ORGANON_BLOCK,
+    _apply_to_text,
+    _atomic_write_text,
+    default_host_targets,
+    has_full_memory_startup,
+)
 from .mcp_proxy.config import ConfigError as _McpConfigError, normalize_config as _normalize_mcp_config
 from .providers.docs import DocsProvider, MAX_SECTION_LINES
 from .providers.mcp import INLINE_SECRET_ARG_RE as _INLINE_SECRET_ARG_RE, SECRET_KEY_RE as _SECRET_KEY_RE
@@ -285,7 +293,7 @@ def audit_bloat(
         if not target.path.is_file():
             continue
         txt = target.path.read_text(encoding="utf-8", errors="replace")
-        if MEMORY_STARTUP_RE.search(txt):
+        if has_full_memory_startup(txt):
             hosts_needing_bootstrap.append(target.name)
             eff_full = full_mem_bytes if full_mem_bytes > 0 else 24000
             eff_boot = boot_mem_bytes if boot_mem_bytes > 0 else 4500
@@ -627,7 +635,7 @@ def apply_slim(
         updated = _apply_to_text(orig)
         if updated != orig:
             recorder.snapshot_before_write(target.path)
-            target.path.write_text(updated, encoding="utf-8")
+            _atomic_write_text(target.path, updated)
             actions.append(f"[memory/host] Slimmed startup instructions in `{target.path}` ({target.name})")
 
     # 3. Consolidate host-eager skills into lazy pool (when --skills / --all)
