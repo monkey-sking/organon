@@ -134,7 +134,7 @@ sequenceDiagram
 | **Innate Structural Synapse** | `innate` | Automatically extracted from `skill://` / `doc://` / `rule://` URIs, file paths, skill names, and shared domain concepts | Computed live as docs and rules evolve |
 | **Hebbian Co-Activation Synapse** | `hebbian` | Bidirectionally reinforced whenever the same `session_id` activates two leaves within a 30-minute window (via `orgn activate` or passive `orgn tap`) | 14-day exponential half-life; weak edges pruned via `orgn prune` |
 | **Explicit Domain Synapse** | `explicit` | Manually wired via `orgn synapses A --connect B` or promoted from the Web UI | Persistent; soft-invalidated via `--disconnect` (`invalid_at` / `invalid_reason` preserved for audit) |
-| **Immune Antibody Synapse** | `antibody` | Auto-scanned from `retro*` / `postmortem*` / `incident*` / `.agents/antibodies.json` or registered via `orgn antibody` | Permanent immune memory; never deleted during sleep pruning (retired by archiving retro or `--disconnect`) |
+| **Immune Antibody Synapse** | `antibody` | Auto-scanned from `retro*` / `postmortem*` / `incident*` files (in doc roots, top-level `retro/`/`retros/`/`postmortems/`/`incidents/` dirs, and `retro` mounts) or `.agents/antibodies.json`, or registered via `orgn antibody` | Permanent immune memory; never deleted during sleep pruning (retired by archiving retro or `--disconnect`) |
 
 ---
 
@@ -194,10 +194,10 @@ Organon ships 4 language-agnostic built-in roles (auto-detecting `Scripts/` or `
 | Branch Prefix | Auto-Discovered Sources | Example URI |
 | --- | --- | --- |
 | `skill://` | `<repo>/.{agents,claude,cursor,codex,gemini}/skills`, `skill` mounts, `~/.config/organon/skills`, `~/.config/magpie/library/skills`, `~/.agents/skills`, `~/.gemini/{config/skills,config/plugins/*/skills,antigravity/builtin/skills}`, `~/.claude/{skills,plugins/*/skills}`, `~/.codex/skills`, `~/.cursor/skills`, `~/.codebuddy/skills`, `~/.workbuddy/skills`, `~/.config/opencode/skills`, `~/.dsh/skills` (lists bundled `scripts/`, `references/`, `assets/`, `templates/`; 250-line `--offset` pagination) | `skill://code-review` |
-| `doc://` | `<repo>/{docs,Docs,doc,documentation,specs,rfcs,adr,adrs,wiki,design}/`, monorepo `{packages,apps,crates,services}/*/docs/`, top-level `README*.md`, `ARCHITECTURE.md`, `DESIGN.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `retro/`/`postmortems/`/`incidents/`, plus `doc`/`retro` mounts (auto-skips `archive`/`deprecated`/`legacy`; 200-line `--offset` pagination) | `doc://docs/architecture.md#Auth`<br>`doc://mount/vault/arch.md` |
+| `doc://` | `<repo>/{docs,Docs,doc,documentation,specs,rfcs,adr,adrs,wiki,design}/`, monorepo `{packages,apps,crates,services}/*/docs/`, top-level `README*.md`, `ARCHITECTURE.md`, `DESIGN.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, plus `doc`/`retro` mounts (auto-skips `archive`/`deprecated`/`legacy`; 200-line `--offset` pagination) | `doc://docs/architecture.md#Auth`<br>`doc://mount/vault/arch.md` |
 | `rule://` | `<repo>/{AGENTS,CLAUDE,GEMINI,CODEBUDDY,CURSOR}.md` (canonically owned by `rule://` with `#heading` slicing & 200-line pagination), `.cursorrules`, `.windsurfrules`, `.clinerules` (file or dir), `.github/copilot-instructions.md`, `<repo>/.{agents,claude,cursor,windsurf,roo}/rules/*.{md,mdc}`, global host rule files & `~/.{gemini/config,claude,cursor}/rules`, plus `rule` mounts | `rule://CLAUDE.md#Security`<br>`rule://mount/dsh/policy.md` |
 | `mcp://` | `<repo>/.mcp.json`, `<repo>/.cursor/mcp.json`, `~/.config/magpie/library.json`, `~/.config/mcp-meta/servers.json`, plus standalone host MCP configs in Antigravity, Cursor, Claude, CodeBuddy (`.codebuddy/mcp.json` & `.codebuddy/.mcp.json`), WorkBuddy, and OpenCode (auto-redacts secrets/tokens) | `mcp://github` |
-| `memory://` | `~/.ai-memory/BOOTSTRAP.md` (`memory://bootstrap[#L<n>]`), `ai-memory-hub search` (`memory://search/<q>`), `ai-memory-hub capture recall` (`memory://recall/<q>`), native host memory (`~/.claude/projects/*/memory/*.md` repo-scoped, plus WorkBuddy, Cursor, CodeBuddy, Antigravity under `memory://host/<host>/...`), and `memory` mounts | `memory://bootstrap`<br>`memory://recall/auth`<br>`memory://mount/mnemon/hot.md` |
+| `memory://` | `~/.ai-memory/BOOTSTRAP.md` (`memory://bootstrap[#L<n>]`), AMH durable corrections (`memory://amh/corrections`, `memory://amh/correction/<id>`) & fleeting staging inbox (`memory://amh/fleeting`), `ai-memory-hub search` (`memory://search/<q>`), `ai-memory-hub capture recall` (`memory://recall/<q>`), native host memory (`~/.claude/projects/*/memory/*.md` repo-scoped, plus WorkBuddy, Cursor, CodeBuddy, Antigravity under `memory://host/<host>/...`), and `memory` mounts | `memory://bootstrap`<br>`memory://amh/corrections`<br>`memory://amh/fleeting`<br>`memory://recall/auth`<br>`memory://mount/mnemon/hot.md` |
 
 ---
 
@@ -290,21 +290,28 @@ orgn mount remove vault [--branch doc] [--repo --root /path/to/repo]
 ### 3. Common CLI Commands (`organon` / short alias `orgn`)
 
 ```bash
+# Show installed CLI version
+orgn --version
+
 # L0: Inspect cortical tree leaf counts, mounts & persisted synapses (/tmp probe roots auto-isolated)
 orgn tree --root /path/to/repo
 
 # L1: Sparse FTS5 BM25 hybrid search across all 5 branches (active --root + global mounts)
 orgn search "auth token" --root /path/to/repo --limit 8
-orgn search "architecture" --branch doc --root /path/to/repo
+orgn search "architecture" --branch doc --mode qa --tag auth --path-prefix docs/ --since-days 30 --root /path/to/repo
 
-# L2: Activate a bounded leaf section (supports mount URIs, symlinks, --offset pagination & --no-record)
+# L2: Activate one or more bounded leaf sections (supports mount URIs, symlinks, --offset pagination & --no-record)
 orgn activate "doc://docs/architecture.md#Auth" --root /path/to/repo --session auth-fix --offset 1
 orgn activate "doc://mount/vault/architecture.md#Sync" --root /path/to/repo --no-record
 
-# Inspect, wire, or soft-disconnect domain synapses & immune antibodies
+# Inspect, wire, or soft-disconnect domain synapses & immune antibodies (including staging & AMH sync)
 orgn synapses "doc://docs/api.md" --root /path/to/repo
 orgn synapses "doc://docs/api.md" --connect "rule://AGENTS.md" --reason "API contract rule"
-orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --hazard "Token leak in logs" --guard "npm test"
+orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --hazard "Token leak in logs" --guard "npm test" [--root /path/to/repo] [--sync-amh --project my-repo]
+orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --hazard "Candidate pitfall" --staging
+orgn antibody --list-staged [--root /path/to/repo]
+orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --promote
+orgn antibody "rule://AGENTS.md" --target "doc://docs/postmortem-auth.md" --discard
 orgn synapses "doc://docs/api.md" --disconnect "rule://AGENTS.md" [--one-way]
 
 # Role onboarding brief (5-layer authority bounds, scoped MCP groups & sleep-autonomy contract)
@@ -312,7 +319,7 @@ orgn role --root /path/to/repo
 orgn role builder --root /path/to/repo
 
 # Upward distillation audit (ungated retros, AMH /correction promotions & co-activated leaf pairs)
-orgn distill --root /path/to/repo
+orgn distill --root /path/to/repo [--json]
 
 # Offline sleep consolidation (prune decayed Hebbian edges, probe sessions, or dead orphan URIs; keep antibodies)
 orgn prune --min-weight 0.15 --max-age-days 14
@@ -330,13 +337,14 @@ docs-meta search "auth" --root /path/to/repo     # docs-meta list|search|section
 Running `orgn hosts --install` automatically wires passive hooks for **Antigravity** (`~/.gemini/config/plugins/organon-tap/{plugin.json,hooks.json}`) and **Claude Code** (`~/.claude/settings.json`):
 
 - **`orgn tap --source <host> --event post-tool|pre-compact`**: Reads hook JSON from stdin after native file reads or MCP tool calls, mapping them into canonical Organon URIs so Hebbian synapses, Live Flow, and Firing Replay stay alive with **zero extra tool calls**. On `pre-compact`, records a `memory://pre-compact` checkpoint of active URIs.
-- **`orgn hook recall --source <host> [--root <repo>]`**: Runs on `UserPromptSubmit` to inject concise `[Organon Auto-Recall]` hints (`🛡️` matching antibodies + `⚡` relevant rules/docs/skills) before the agent even starts its turn.
+- **`orgn hook recall --source <host> [--root <repo>] [--tier frontier|standard] [--min-score <n>]`**: Runs on `UserPromptSubmit` to inject concise `[Organon Auto-Recall]` hints (`🛡️` matching antibodies + `⚡` relevant rules/docs/skills) before the agent even starts its turn, with optional model-tier gating (`--tier`, env `ORGANON_RECALL_TIER`) and minimum score threshold (`--min-score`).
 
 ### 5. Local Context OS Web UI (`orgn ui`)
 
 ```bash
 orgn ui --root /path/to/repo
-orgn ui --root /path/to/repo --port 8765 --no-open
+orgn ui --root /path/to/repo --port 8765 --no-open [--no-reuse] [--strict-port] [--idle-timeout 300]
+orgn ui service status   # background service control: install|status|restart|uninstall
 ```
 
 Launches a zero-dependency local web console (`127.0.0.1`, EN/ZH & Light/Dark/Auto themes) with three tabs:
@@ -400,7 +408,7 @@ Organon works 100% standalone. When [AI Memory Hub (`amh`)](https://github.com/m
 
 - **Organon = Read & Attention Plane** (sparse `L0→L1→L2` routing, synapses, immune antibodies, lazy `mcp-meta` proxy).
 - **AMH = State & Coordination Plane** (durable cross-AI memory ledger, turn capture, Radio, tasks, workflows, dispatch).
-- **Zero-subprocess fast path**: `memory://search/<q>`, `memory://recall/<q>`, `memory://amh/corrections`, and `orgn distill` query AMH via `GET /api/fts` → read-only `search-index.db` → CLI fallback, and automatically deduplicate native host memory files already merged into AMH.
+- **Zero-subprocess fast path**: `memory://search/<q>`, `memory://recall/<q>`, `memory://amh/corrections`, `memory://amh/fleeting`, and `orgn distill` query AMH via `GET /api/fts` → read-only `search-index.db` → CLI fallback, and automatically deduplicate native host memory files already merged into AMH.
 - **Sanctioned write-back**: `orgn antibody ... --sync-amh` and `POST /api/amh/record` write validated rules/antibodies back through AMH's `/api/record` API or CLI (never editing `~/.ai-memory/` files directly).
 
 ### 9. Environment Variables
