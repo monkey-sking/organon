@@ -79,8 +79,8 @@ class RulesProvider:
     def _home(self) -> pathlib.Path:
         return self.home or pathlib.Path.home()
 
-    def _collect(self, root: Optional[pathlib.Path]) -> Dict[str, Tuple[LeafNode, pathlib.Path]]:
-        items: Dict[str, Tuple[LeafNode, pathlib.Path]] = {}
+    def _collect_with_text(self, root: Optional[pathlib.Path]) -> Dict[str, Tuple[LeafNode, pathlib.Path, str]]:
+        items: Dict[str, Tuple[LeafNode, pathlib.Path, str]] = {}
         candidates: List[Tuple[str, pathlib.Path]] = []
 
         if root is not None:
@@ -167,25 +167,33 @@ class RulesProvider:
                 summary=summary,
                 path=str(fp),
             )
-            items[rel_key] = (node, fp)
+            items[rel_key] = (node, fp, text)
         return items
 
-    def list_leaves(self, root: Optional[pathlib.Path] = None) -> List[LeafNode]:
-        return [pair[0] for pair in self._collect(root).values()]
+    def _collect(self, root: Optional[pathlib.Path]) -> Dict[str, Tuple[LeafNode, pathlib.Path]]:
+        return {k: (node, fp) for k, (node, fp, _) in self._collect_with_text(root).items()}
 
-    def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
+    def list_leaves(self, root: Optional[pathlib.Path] = None) -> List[LeafNode]:
+        return [entry[0] for entry in self._collect_with_text(root).values()]
+
+    def search_with_leaves(
+        self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8
+    ) -> Tuple[List[Tuple[int, LeafNode]], List[LeafNode]]:
         terms, cjk_chars, phrase = tokenize_query(query)
+        collected = self._collect_with_text(root)
+        leaves: List[LeafNode] = []
         scored: List[Tuple[int, LeafNode]] = []
-        for node, fp in self._collect(root).values():
-            try:
-                body = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
+        for node, _fp, body in collected.values():
+            leaves.append(node)
             s = score_text(terms, cjk_chars, phrase, node.title, body)
             if s > 0:
                 scored.append((s, node))
         scored.sort(key=lambda item: item[0], reverse=True)
-        return scored[:limit]
+        return scored[:limit], leaves
+
+    def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
+        hits, _ = self.search_with_leaves(query, root=root, limit=limit)
+        return hits
 
     def activate(
         self,
@@ -198,12 +206,11 @@ class RulesProvider:
         else:
             rel_key, heading_q = target, None
 
-        items = self._collect(root)
-        pair = items.get(rel_key)
-        if not pair:
+        items = self._collect_with_text(root)
+        entry = items.get(rel_key)
+        if not entry:
             return None
-        base_node, fp = pair
-        content = fp.read_text(encoding="utf-8", errors="replace")
+        base_node, fp, content = entry
         lines = content.splitlines()
         total = len(lines)
         rel_offset = max(1, int(offset))

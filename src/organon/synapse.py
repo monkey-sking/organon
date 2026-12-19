@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -11,8 +12,10 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from .models import LeafNode, SynapseEdge
 from .providers.text_utils import tokenize_query
@@ -20,11 +23,12 @@ from .providers.text_utils import tokenize_query
 URI_REF_RE = re.compile(r"\b(?:skill|doc|rule|mcp|memory)://[^\s`\"')>\]]+")
 RULE_PATH_RE = re.compile(r"(?:\.agents/rules/[A-Za-z0-9_.-]+\.md)")
 DOC_PATH_RE = re.compile(r"(?:(?:Docs|docs)/[A-Za-z0-9_.\-/一-龥]+\.md)")
+IDENT_TOKEN_RE = re.compile(r"[a-z0-9_-]+")
 
 HALF_LIFE_DAYS = 14.0
 COACTIVATION_WINDOW_SEC = 1800.0  # 30 minutes
 MAX_RECENT_WINDOW = 6
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 AUTO_PROMOTE_MIN_COACTIVATIONS = 5
 AUTO_PROMOTE_MIN_SESSIONS = 3
 AUTO_PROMOTE_EXCLUDED_URIS = frozenset(
@@ -125,85 +129,206 @@ def _uri_exists_in_set(uri: str, valid_uris: Set[str]) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class InnateSynapseIndex:
+    """Immutable request-scoped index of known leaves for fast innate synapse extraction."""
+
+    valid_uris: FrozenSet[str]
+    doc_base_to_first_uri: Dict[str, str]
+    skill_ident_to_entries: Dict[str, Tuple[Tuple[str, str], ...]]
+    skill_regex_fallbacks: Tuple[Tuple[str, str, re.Pattern[str]], ...]
+    mcp_ident_to_entries: Dict[str, Tuple[Tuple[str, str], ...]]
+    mcp_regex_fallbacks: Tuple[Tuple[str, str, re.Pattern[str]], ...]
+    rule_fname_to_uris: Dict[str, Tuple[str, ...]]
+    tag_to_uris: Dict[str, Tuple[str, ...]]
+    concept_to_uris: Dict[str, Tuple[str, ...]]
+
+    @classmethod
+    def from_leaves(cls, known_leaves: Iterable[LeafNode]) -> "InnateSynapseIndex":
+        leaves = list(known_leaves)
+        valid_uris = frozenset(lf.uri for lf in leaves)
+        doc_base_to_first_uri: Dict[str, str] = {}
+        skill_ident_acc: Dict[str, List[Tuple[str, str]]] = {}
+        skill_regex_acc: List[Tuple[str, str, re.Pattern[str]]] = []
+        mcp_ident_acc: Dict[str, List[Tuple[str, str]]] = {}
+        mcp_regex_acc: List[Tuple[str, str, re.Pattern[str]]] = []
+        rule_fname_acc: Dict[str, List[str]] = {}
+        tag_acc: Dict[str, List[str]] = {}
+        concept_acc: Dict[str, List[str]] = {}
+
+        seen_uris: Set[str] = set()
+        for lf in leaves:
+            if lf.branch == "doc" and lf.uri.startswith("doc://"):
+                base = lf.uri.split("#", 1)[0]
+                if base not in doc_base_to_first_uri:
+                    doc_base_to_first_uri[base] = lf.uri
+
+            if lf.uri in seen_uris:
+                continue
+            seen_uris.add(lf.uri)
+
+            if lf.branch == "skill":
+                name = lf.uri[len("skill://") :]
+                if len(name) >= 4:
+                    name_lower = name.lower()
+                    if IDENT_TOKEN_RE.fullmatch(name_lower):
+                        skill_ident_acc.setdefault(name_lower, []).append((lf.uri, name))
+                    else:
+                        pat = re.compile(rf"(?<![a-z0-9_-]){re.escape(name_lower)}(?![a-z0-9_-])")
+                        skill_regex_acc.append((lf.uri, name, pat))
+            elif lf.branch == "rule":
+                fname = pathlib.Path(lf.uri[len("rule://") :]).name.lower()
+                if fname:
+                    rule_fname_acc.setdefault(fname, []).append(lf.uri)
+            elif lf.branch == "mcp":
+                srv = lf.uri[len("mcp://") :]
+                if len(srv) >= 4:
+                    srv_lower = srv.lower()
+                    if IDENT_TOKEN_RE.fullmatch(srv_lower):
+                        mcp_ident_acc.setdefault(srv_lower, []).append((lf.uri, srv))
+                    else:
+                        pat = re.compile(rf"(?<![a-z0-9_-]){re.escape(srv_lower)}(?![a-z0-9_-])")
+                        mcp_regex_acc.append((lf.uri, srv, pat))
+
+            if lf.tags:
+                for t in {tag.lower() for tag in lf.tags if tag}:
+                    tag_acc.setdefault(t, []).append(lf.uri)
+
+            if lf.branch in ("rule", "skill"):
+                leaf_concepts = _salient_concepts(f"{lf.title} {lf.summary}")
+                for c in leaf_concepts:
+                    concept_acc.setdefault(c, []).append(lf.uri)
+
+        return cls(
+            valid_uris=valid_uris,
+            doc_base_to_first_uri=doc_base_to_first_uri,
+            skill_ident_to_entries={k: tuple(v) for k, v in skill_ident_acc.items()},
+            skill_regex_fallbacks=tuple(skill_regex_acc),
+            mcp_ident_to_entries={k: tuple(v) for k, v in mcp_ident_acc.items()},
+            mcp_regex_fallbacks=tuple(mcp_regex_acc),
+            rule_fname_to_uris={k: tuple(v) for k, v in rule_fname_acc.items()},
+            tag_to_uris={k: tuple(v) for k, v in tag_acc.items()},
+            concept_to_uris={k: tuple(v) for k, v in concept_acc.items()},
+        )
+
+    def extract(
+        self,
+        leaf_uri: str,
+        content: str,
+        source_tags: Optional[List[str]] = None,
+    ) -> List[SynapseEdge]:
+        if not content and not source_tags:
+            return []
+
+        content_lower = content.lower()
+        src_tag_set = {t.lower() for t in (source_tags or []) if t}
+        src_concepts = _salient_concepts(content[:2500]) if content else set()
+
+        edges: Dict[str, SynapseEdge] = {}
+
+        def add_edge(target: str, weight: float, reason: str) -> None:
+            if target == leaf_uri or not target:
+                return
+            prev = edges.get(target)
+            if prev is None or weight > prev.weight:
+                edges[target] = SynapseEdge(
+                    source_uri=leaf_uri,
+                    target_uri=target,
+                    kind="innate",
+                    weight=weight,
+                    coactivations=0,
+                    reason=reason,
+                )
+
+        # 1. Explicit URI references
+        if content:
+            for m in URI_REF_RE.findall(content):
+                cleaned = m.rstrip(".,;:!?")
+                if cleaned in self.valid_uris or cleaned.split("#", 1)[0] in self.valid_uris:
+                    add_edge(cleaned, 0.90, "explicit URI reference")
+
+            # 2. Rule and Doc path references
+            for rp in RULE_PATH_RE.findall(content):
+                cand = f"rule://{rp}"
+                if cand in self.valid_uris:
+                    add_edge(cand, 0.80, f"mentions {rp}")
+
+            for dp in DOC_PATH_RE.findall(content):
+                target = self.doc_base_to_first_uri.get(f"doc://{dp}")
+                if target:
+                    add_edge(target, 0.78, f"mentions {dp}")
+
+            # 3. Skill / rule / MCP name mentions
+            if self.skill_ident_to_entries or self.mcp_ident_to_entries:
+                content_tokens = set(IDENT_TOKEN_RE.findall(content_lower))
+                if self.skill_ident_to_entries:
+                    for tok in content_tokens:
+                        entries = self.skill_ident_to_entries.get(tok)
+                        if entries:
+                            for uri, name in entries:
+                                add_edge(uri, 0.75, f"mentions skill '{name}'")
+                if self.mcp_ident_to_entries:
+                    for tok in content_tokens:
+                        entries = self.mcp_ident_to_entries.get(tok)
+                        if entries:
+                            for uri, srv in entries:
+                                add_edge(uri, 0.72, f"mentions MCP '{srv}'")
+
+            for uri, name, pat in self.skill_regex_fallbacks:
+                if uri != leaf_uri and pat.search(content_lower):
+                    add_edge(uri, 0.75, f"mentions skill '{name}'")
+
+            for fname, uris in self.rule_fname_to_uris.items():
+                if fname in content_lower:
+                    for uri in uris:
+                        add_edge(uri, 0.75, f"mentions rule '{fname}'")
+
+            for uri, srv, pat in self.mcp_regex_fallbacks:
+                if uri != leaf_uri and pat.search(content_lower):
+                    add_edge(uri, 0.72, f"mentions MCP '{srv}'")
+
+        # 4. Shared tags
+        if src_tag_set and self.tag_to_uris:
+            uri_to_overlap: Dict[str, Set[str]] = {}
+            for tag in src_tag_set:
+                uris = self.tag_to_uris.get(tag)
+                if uris:
+                    for uri in uris:
+                        if uri != leaf_uri:
+                            uri_to_overlap.setdefault(uri, set()).add(tag)
+            for uri, overlap in uri_to_overlap.items():
+                add_edge(uri, 0.55 + 0.05 * min(3, len(overlap)), f"shared tags: {', '.join(sorted(overlap))}")
+
+        # 5. Concept overlap (rule and skill leaves)
+        if src_concepts and self.concept_to_uris:
+            uri_to_concepts: Dict[str, List[str]] = {}
+            for concept in src_concepts:
+                uris = self.concept_to_uris.get(concept)
+                if uris:
+                    for uri in uris:
+                        if uri != leaf_uri:
+                            uri_to_concepts.setdefault(uri, []).append(concept)
+            for uri, matched_list in uri_to_concepts.items():
+                if len(matched_list) >= 2:
+                    matched = sorted(matched_list)
+                    add_edge(uri, 0.68, f"concept match ({', '.join(matched[:3])})")
+
+        return list(edges.values())
+
+
 def extract_innate_synapses(
     leaf_uri: str,
     content: str,
-    known_leaves: Iterable[LeafNode],
+    known_leaves: Iterable[LeafNode] = (),
     source_tags: Optional[List[str]] = None,
+    *,
+    index: Optional[InnateSynapseIndex] = None,
 ) -> List[SynapseEdge]:
     """Infer structural synapses from explicit URIs, paths, names, concepts, and tags."""
     if not content and not source_tags:
         return []
-
-    leaves = list(known_leaves)
-    by_uri: Dict[str, LeafNode] = {lf.uri: lf for lf in leaves}
-    content_lower = content.lower()
-    src_tag_set = {t.lower() for t in (source_tags or []) if t}
-    src_concepts = _salient_concepts(content[:2500])
-
-    edges: Dict[str, SynapseEdge] = {}
-
-    def add_edge(target: str, weight: float, reason: str) -> None:
-        if target == leaf_uri or not target:
-            return
-        prev = edges.get(target)
-        if prev is None or weight > prev.weight:
-            edges[target] = SynapseEdge(
-                source_uri=leaf_uri,
-                target_uri=target,
-                kind="innate",
-                weight=weight,
-                coactivations=0,
-                reason=reason,
-            )
-
-    # 1. Explicit URI references
-    for m in URI_REF_RE.findall(content):
-        cleaned = m.rstrip(".,;:!?")
-        if cleaned in by_uri or cleaned.split("#", 1)[0] in by_uri:
-            add_edge(cleaned, 0.90, "explicit URI reference")
-
-    # 2. Rule and Doc path references
-    for rp in RULE_PATH_RE.findall(content):
-        cand = f"rule://{rp}"
-        if cand in by_uri:
-            add_edge(cand, 0.80, f"mentions {rp}")
-
-    for dp in DOC_PATH_RE.findall(content):
-        for lf in leaves:
-            if lf.branch == "doc" and (lf.uri == f"doc://{dp}" or lf.uri.startswith(f"doc://{dp}#")):
-                add_edge(lf.uri, 0.78, f"mentions {dp}")
-                break
-
-    # 3. Skill / rule / MCP name mentions, shared tags, and concept overlap
-    for lf in leaves:
-        if lf.uri == leaf_uri:
-            continue
-        if lf.branch == "skill":
-            name = lf.uri[len("skill://") :]
-            if len(name) >= 4 and re.search(rf"(?<![a-z0-9_-]){re.escape(name.lower())}(?![a-z0-9_-])", content_lower):
-                add_edge(lf.uri, 0.75, f"mentions skill '{name}'")
-        elif lf.branch == "rule":
-            fname = pathlib.Path(lf.uri[len("rule://") :]).name.lower()
-            if fname and fname in content_lower:
-                add_edge(lf.uri, 0.75, f"mentions rule '{fname}'")
-        elif lf.branch == "mcp":
-            srv = lf.uri[len("mcp://") :]
-            if len(srv) >= 4 and re.search(rf"(?<![a-z0-9_-]){re.escape(srv.lower())}(?![a-z0-9_-])", content_lower):
-                add_edge(lf.uri, 0.72, f"mentions MCP '{srv}'")
-
-        if src_tag_set and lf.tags:
-            overlap = src_tag_set.intersection(t.lower() for t in lf.tags)
-            if overlap:
-                add_edge(lf.uri, 0.55 + 0.05 * min(3, len(overlap)), f"shared tags: {', '.join(sorted(overlap))}")
-
-        if lf.branch in ("rule", "skill") and src_concepts:
-            leaf_concepts = _salient_concepts(f"{lf.title} {lf.summary}")
-            matched = sorted(src_concepts.intersection(leaf_concepts))
-            if len(matched) >= 2:
-                add_edge(lf.uri, 0.68, f"concept match ({', '.join(matched[:3])})")
-
-    return list(edges.values())
+    idx = index if index is not None else InnateSynapseIndex.from_leaves(known_leaves)
+    return idx.extract(leaf_uri, content, source_tags=source_tags)
 
 
 class SynapseGraph:
@@ -212,6 +337,7 @@ class SynapseGraph:
     def __init__(self, db_path: Optional[pathlib.Path] = None, home: Optional[pathlib.Path] = None) -> None:
         self.db_path = pathlib.Path(db_path) if db_path else default_db_path(home=home)
         self.fallback_used = False
+        self._read_local = threading.local()
         self._init_schema_with_fallback()
 
     def _fallback_path(self) -> pathlib.Path:
@@ -323,6 +449,7 @@ class SynapseGraph:
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_act_session_ts ON activations(session_id, fired_ts DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_act_uri_session ON activations(uri, session_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_act_fired_ts ON activations(fired_ts DESC)")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS telemetry_events (
@@ -355,6 +482,33 @@ class SynapseGraph:
             pass
         return conn
 
+    @contextlib.contextmanager
+    def read_session(self) -> Iterator[sqlite3.Connection]:
+        """Request-scoped read session reusing one SQLite connection and closing it on exit."""
+        existing = getattr(self._read_local, "conn", None)
+        if existing is not None:
+            yield existing
+            return
+        conn = self._connect()
+        self._read_local.conn = conn
+        try:
+            yield conn
+        finally:
+            self._read_local.conn = None
+            conn.close()
+
+    @contextlib.contextmanager
+    def _read_conn(self) -> Iterator[sqlite3.Connection]:
+        existing = getattr(self._read_local, "conn", None)
+        if existing is not None:
+            yield existing
+            return
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
     def _run_write(self, fn) -> object:
         try:
             with self._connect() as conn:
@@ -367,7 +521,7 @@ class SynapseGraph:
 
     def count_edges(self) -> int:
         try:
-            with self._connect() as conn:
+            with self._read_conn() as conn:
                 row = conn.execute("SELECT COUNT(*) AS cnt FROM synapses WHERE COALESCE(invalid_at, 0) = 0").fetchone()
                 return int(row["cnt"]) if row else 0
         except (sqlite3.OperationalError, OSError):
@@ -391,6 +545,49 @@ class SynapseGraph:
             (ua, ub, COACTIVATION_WINDOW_SEC, ua, ub),
         ).fetchone()
         return int(row["cnt"]) if row else 0
+
+    def _batch_pair_distinct_sessions(
+        self,
+        conn: sqlite3.Connection,
+        pairs: Sequence[tuple[str, str]],
+    ) -> Dict[tuple[str, str], int]:
+        """Compute distinct session counts for candidate pairs in batched set-based queries."""
+        unique_pairs = list(dict.fromkeys(_canonical_pair(a, b) for a, b in pairs))
+        if not unique_pairs:
+            return {}
+        counts: Dict[tuple[str, str], int] = {pair: 0 for pair in unique_pairs}
+        chunk_size = 200
+        for i in range(0, len(unique_pairs), chunk_size):
+            chunk = unique_pairs[i : i + chunk_size]
+            values_sql = ", ".join("(?, ?)" for _ in chunk)
+            params: List[Any] = []
+            for ua, ub in chunk:
+                params.append(ua)
+                params.append(ub)
+            params.append(COACTIVATION_WINDOW_SEC)
+            rows = conn.execute(
+                f"""
+                WITH target_pairs(uri_a, uri_b) AS (VALUES {values_sql})
+                SELECT uri_a, uri_b, COUNT(*) AS cnt FROM (
+                    SELECT ss.uri_a, ss.uri_b, ss.session_id
+                    FROM synapse_sessions ss
+                    JOIN target_pairs tp ON ss.uri_a = tp.uri_a AND ss.uri_b = tp.uri_b
+                    UNION
+                    SELECT tp.uri_a, tp.uri_b, a1.session_id
+                    FROM target_pairs tp
+                    JOIN activations a1 ON a1.uri = tp.uri_a
+                    JOIN activations a2
+                      ON a2.uri = tp.uri_b
+                     AND a2.session_id = a1.session_id
+                     AND ABS(a1.fired_ts - a2.fired_ts) <= ?
+                )
+                GROUP BY uri_a, uri_b
+                """,
+                params,
+            ).fetchall()
+            for r in rows:
+                counts[(str(r["uri_a"]), str(r["uri_b"]))] = int(r["cnt"])
+        return counts
 
     def _session_counts_map(self, conn: sqlite3.Connection) -> Dict[tuple[str, str], int]:
         try:
@@ -417,7 +614,7 @@ class SynapseGraph:
             clauses.append("kind != 'candidate_antibody'")
         where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         try:
-            with self._connect() as conn:
+            with self._read_conn() as conn:
                 rows = conn.execute(
                     f"SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason, invalid_at, invalid_reason, COALESCE(auto_promoted_at, 0) AS auto_promoted_at FROM synapses {where_clause}"
                 ).fetchall()
@@ -525,7 +722,7 @@ class SynapseGraph:
 
     def recent_telemetry_events(self, limit: int = 16) -> List[Dict[str, Any]]:
         try:
-            with self._connect() as conn:
+            with self._read_conn() as conn:
                 rows = conn.execute(
                     """
                     SELECT id, ts, kind, session_id, uri, root, bytes_read, lines_read, payload_json
@@ -547,7 +744,7 @@ class SynapseGraph:
     ) -> List[Dict[str, Any]]:
         """Return telemetry events with `ts >= since_ts` in chronological order (oldest -> newest)."""
         try:
-            with self._connect() as conn:
+            with self._read_conn() as conn:
                 if kind:
                     rows = conn.execute(
                         """
@@ -581,7 +778,7 @@ class SynapseGraph:
     ) -> List[Dict[str, Any]]:
         """Return raw activations with `fired_ts >= since_ts` in chronological order."""
         try:
-            with self._connect() as conn:
+            with self._read_conn() as conn:
                 if since_ts > 0:
                     rows = conn.execute(
                         """
@@ -649,7 +846,7 @@ class SynapseGraph:
         """Return strongest recurring Hebbian edges (deduplicated undirected pairs)."""
         now_ts = time.time()
         try:
-            with self._connect() as conn:
+            with self._read_conn() as conn:
                 rows = conn.execute(
                     """
                     SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason
@@ -662,7 +859,7 @@ class SynapseGraph:
                 ).fetchall()
 
                 seen_pairs: Set[tuple[str, str]] = set()
-                out: List[SynapseEdge] = []
+                selected: List[tuple[sqlite3.Row, str, str, tuple[str, str]]] = []
                 for r in rows:
                     s_uri = str(r["source_uri"])
                     t_uri = str(r["target_uri"])
@@ -670,8 +867,14 @@ class SynapseGraph:
                     if pair in seen_pairs:
                         continue
                     seen_pairs.add(pair)
+                    selected.append((r, s_uri, t_uri, pair))
+                    if len(selected) >= limit:
+                        break
+
+                sess_counts = self._batch_pair_distinct_sessions(conn, [pair for _, _, _, pair in selected])
+                out: List[SynapseEdge] = []
+                for r, s_uri, t_uri, pair in selected:
                     decayed = float(r["base_weight"]) * _decay_factor(float(r["last_fired_ts"]), now_ts)
-                    sess_cnt = self._pair_distinct_sessions(conn, s_uri, t_uri)
                     out.append(
                         SynapseEdge(
                             source_uri=s_uri,
@@ -680,11 +883,9 @@ class SynapseGraph:
                             weight=round(decayed, 3),
                             coactivations=int(r["coactivations"]),
                             reason=str(r["reason"]),
-                            distinct_sessions=sess_cnt,
+                            distinct_sessions=sess_counts.get(pair, 0),
                         )
                     )
-                    if len(out) >= limit:
-                        break
                 return out
         except (sqlite3.OperationalError, OSError):
             return []
@@ -692,7 +893,7 @@ class SynapseGraph:
     def recent_auto_promotions(self, limit: int = 8) -> List[Dict[str, Any]]:
         """Return recently auto-promoted permanent explicit edges (deduplicated undirected pairs)."""
         try:
-            with self._connect() as conn:
+            with self._read_conn() as conn:
                 rows = conn.execute(
                     """
                     SELECT source_uri, target_uri, base_weight, coactivations, reason, auto_promoted_at
@@ -706,7 +907,7 @@ class SynapseGraph:
                     (limit * 2,),
                 ).fetchall()
                 seen_pairs: Set[tuple[str, str]] = set()
-                out: List[Dict[str, Any]] = []
+                selected: List[tuple[sqlite3.Row, str, str, tuple[str, str]]] = []
                 for r in rows:
                     s_uri = str(r["source_uri"])
                     t_uri = str(r["target_uri"])
@@ -714,19 +915,24 @@ class SynapseGraph:
                     if pair in seen_pairs:
                         continue
                     seen_pairs.add(pair)
+                    selected.append((r, s_uri, t_uri, pair))
+                    if len(selected) >= limit:
+                        break
+
+                sess_counts = self._batch_pair_distinct_sessions(conn, [pair for _, _, _, pair in selected])
+                out: List[Dict[str, Any]] = []
+                for r, s_uri, t_uri, pair in selected:
                     out.append(
                         {
                             "source_uri": s_uri,
                             "target_uri": t_uri,
                             "coactivations": int(r["coactivations"]),
-                            "distinct_sessions": self._pair_distinct_sessions(conn, s_uri, t_uri),
+                            "distinct_sessions": sess_counts.get(pair, 0),
                             "weight": round(float(r["base_weight"]), 3),
                             "reason": str(r["reason"]),
                             "auto_promoted_at": float(r["auto_promoted_at"] or 0.0),
                         }
                     )
-                    if len(out) >= limit:
-                        break
                 return out
         except (sqlite3.OperationalError, OSError):
             return []
@@ -752,7 +958,7 @@ class SynapseGraph:
         ).fetchall()
 
         seen_pairs: Set[tuple[str, str]] = set()
-        promoted: List[Dict[str, Any]] = []
+        candidates: List[tuple[str, str, int, float]] = []
         for r in rows:
             ua, ub = _canonical_pair(str(r["source_uri"]), str(r["target_uri"]))
             if (ua, ub) in seen_pairs:
@@ -760,11 +966,15 @@ class SynapseGraph:
             seen_pairs.add((ua, ub))
             if is_auto_promote_excluded(ua) or is_auto_promote_excluded(ub):
                 continue
-            co = int(r["coactivations"])
-            sess_cnt = self._pair_distinct_sessions(conn, ua, ub)
+            candidates.append((ua, ub, int(r["coactivations"]), float(r["base_weight"])))
+
+        sess_counts = self._batch_pair_distinct_sessions(conn, [(ua, ub) for ua, ub, _, _ in candidates])
+        promoted: List[Dict[str, Any]] = []
+        for ua, ub, co, base_w in candidates:
+            sess_cnt = sess_counts.get((ua, ub), 0)
             if sess_cnt < min_sessions:
                 continue
-            new_w = max(float(r["base_weight"]), 1.0)
+            new_w = max(base_w, 1.0)
             reason = f"auto-promoted ({co}x across {sess_cnt} sessions)"
             for src, dst in ((ua, ub), (ub, ua)):
                 conn.execute(
@@ -887,7 +1097,7 @@ class SynapseGraph:
     def list_candidate_antibodies(self) -> List[SynapseEdge]:
         """List staged (`candidate_antibody`) entries waiting for human/prune review."""
         try:
-            with self._connect() as conn:
+            with self._read_conn() as conn:
                 rows = conn.execute(
                     """
                     SELECT source_uri, target_uri, kind, base_weight, coactivations, reason
@@ -1104,7 +1314,7 @@ class SynapseGraph:
             return {}
         fts_expr = " OR ".join(safe_terms)
         try:
-            with self._connect() as conn:
+            with self._read_conn() as conn:
                 if branch:
                     rows = conn.execute(
                         "SELECT uri, bm25(leaf_fts) AS rank FROM leaf_fts "
@@ -1179,33 +1389,49 @@ class SynapseGraph:
             rows = conn.execute(
                 "SELECT source_uri, target_uri, base_weight, last_fired_ts FROM synapses WHERE kind = 'hebbian'"
             ).fetchall()
+            decayed_edges: List[tuple[str, str]] = []
+            decayed_pairs: Set[tuple[str, str]] = set()
             for r in rows:
                 decayed = float(r["base_weight"]) * _decay_factor(float(r["last_fired_ts"]), ts)
                 if decayed < min_weight:
-                    conn.execute(
-                        "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
-                        (r["source_uri"], r["target_uri"]),
-                    )
-                    ua, ub = _canonical_pair(str(r["source_uri"]), str(r["target_uri"]))
-                    conn.execute("DELETE FROM synapse_sessions WHERE uri_a = ? AND uri_b = ?", (ua, ub))
-                    pruned_synapses += 1
+                    s_u = str(r["source_uri"])
+                    t_u = str(r["target_uri"])
+                    decayed_edges.append((s_u, t_u))
+                    decayed_pairs.add(_canonical_pair(s_u, t_u))
+            if decayed_edges:
+                conn.executemany(
+                    "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
+                    decayed_edges,
+                )
+                conn.executemany(
+                    "DELETE FROM synapse_sessions WHERE uri_a = ? AND uri_b = ?",
+                    list(decayed_pairs),
+                )
+                pruned_synapses += len(decayed_edges)
 
             if valid_uris is not None:
                 cand_rows = conn.execute(
                     "SELECT source_uri, target_uri FROM synapses WHERE kind NOT IN ('antibody', 'candidate_antibody')"
                 ).fetchall()
+                orphan_edges: List[tuple[str, str]] = []
+                orphan_pairs: Set[tuple[str, str]] = set()
                 for r in cand_rows:
                     s_u = str(r["source_uri"])
                     t_u = str(r["target_uri"])
                     if not _uri_exists_in_set(s_u, valid_uris) or not _uri_exists_in_set(t_u, valid_uris):
-                        conn.execute(
-                            "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
-                            (s_u, t_u),
-                        )
-                        ua, ub = _canonical_pair(s_u, t_u)
-                        conn.execute("DELETE FROM synapse_sessions WHERE uri_a = ? AND uri_b = ?", (ua, ub))
-                        pruned_orphans += 1
-                        pruned_synapses += 1
+                        orphan_edges.append((s_u, t_u))
+                        orphan_pairs.add(_canonical_pair(s_u, t_u))
+                if orphan_edges:
+                    conn.executemany(
+                        "DELETE FROM synapses WHERE source_uri = ? AND target_uri = ?",
+                        orphan_edges,
+                    )
+                    conn.executemany(
+                        "DELETE FROM synapse_sessions WHERE uri_a = ? AND uri_b = ?",
+                        list(orphan_pairs),
+                    )
+                    pruned_orphans += len(orphan_edges)
+                    pruned_synapses += len(orphan_edges)
 
             row_rem = conn.execute("SELECT COUNT(*) AS cnt FROM synapses WHERE COALESCE(invalid_at, 0) = 0").fetchone()
             remaining = int(row_rem["cnt"]) if row_rem else 0
@@ -1404,7 +1630,7 @@ class SynapseGraph:
     def stored_edges_for(self, uri: str, now: Optional[float] = None) -> List[SynapseEdge]:
         ts = float(now if now is not None else time.time())
         try:
-            with self._connect() as conn:
+            with self._read_conn() as conn:
                 rows = conn.execute(
                     "SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason FROM synapses WHERE source_uri = ? AND COALESCE(invalid_at, 0) = 0 AND kind != 'candidate_antibody'",
                     (uri,),
@@ -1437,6 +1663,8 @@ class SynapseGraph:
         source_tags: Optional[List[str]] = None,
         top_k: int = 5,
         now: Optional[float] = None,
+        *,
+        innate_index: Optional[InnateSynapseIndex] = None,
     ) -> List[SynapseEdge]:
         """Combine decayed persisted synapses + innate structural synapses and return top-K."""
         combined: Dict[str, SynapseEdge] = {}
@@ -1444,20 +1672,26 @@ class SynapseGraph:
         for edge in self.stored_edges_for(uri, now=now):
             combined[edge.target_uri] = edge
 
-        if known_leaves is not None:
-            for innate in extract_innate_synapses(uri, content, known_leaves, source_tags=source_tags):
-                prev = combined.get(innate.target_uri)
-                if prev is None:
-                    combined[innate.target_uri] = innate
-                else:
-                    combined[innate.target_uri] = SynapseEdge(
-                        source_uri=uri,
-                        target_uri=innate.target_uri,
-                        kind=f"{prev.kind}+innate",
-                        weight=round(prev.weight + innate.weight, 3),
-                        coactivations=prev.coactivations,
-                        reason=f"{prev.reason}; {innate.reason}".strip("; "),
-                    )
+        if innate_index is not None:
+            innate_edges = innate_index.extract(uri, content, source_tags=source_tags)
+        elif known_leaves is not None:
+            innate_edges = extract_innate_synapses(uri, content, known_leaves, source_tags=source_tags)
+        else:
+            innate_edges = []
+
+        for innate in innate_edges:
+            prev = combined.get(innate.target_uri)
+            if prev is None:
+                combined[innate.target_uri] = innate
+            else:
+                combined[innate.target_uri] = SynapseEdge(
+                    source_uri=uri,
+                    target_uri=innate.target_uri,
+                    kind=f"{prev.kind}+innate",
+                    weight=round(prev.weight + innate.weight, 3),
+                    coactivations=prev.coactivations,
+                    reason=f"{prev.reason}; {innate.reason}".strip("; "),
+                )
 
         ranked = sorted(combined.values(), key=lambda e: e.weight, reverse=True)
         return ranked[:top_k]
