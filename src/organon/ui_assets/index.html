@@ -13,19 +13,20 @@
     --bg-glass: rgba(255, 255, 255, 0.78);
     --ink: #18191b;
     --ink-sec: #5c6068;
-    --ink-ter: #8b9099;
+    --ink-ter: #5f646d;
     --line: rgba(24, 25, 27, 0.09);
     --line-strong: rgba(24, 25, 27, 0.16);
 
     --blue: #2563eb;
+    --blue-solid: #2563eb;
     --blue-soft: #edf4ff;
     --blue-border: #8ab8fe;
-    --blue-glow: rgba(37, 99, 235, 0.20);
+    --blue-glow: rgba(37, 99, 235, 0.24);
 
     --violet: #7c3aed;
     --cyan: #0891b2;
 
-    --amber: #b45309;
+    --amber: #9a3f06;
     --amber-line: #d97706;
     --amber-soft: #fcf0d8;
     --amber-border: #eebc68;
@@ -33,6 +34,10 @@
     --green: #15803d;
     --green-soft: #eaf8ef;
     --green-border: #86efac;
+
+    --red: #b91c1c;
+    --red-soft: #fef2f2;
+    --red-border: #fca5a5;
 
     --shadow-card: 0 8px 26px rgba(22, 21, 18, 0.06), 0 1px 3px rgba(22, 21, 18, 0.04);
     --shadow-pill: 0 8px 24px rgba(22, 21, 18, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72);
@@ -50,14 +55,15 @@
     --bg-glass: rgba(20, 24, 33, 0.76);
     --ink: #eceef3;
     --ink-sec: #9ca3af;
-    --ink-ter: #6b7280;
+    --ink-ter: #939aa6;
     --line: rgba(255, 255, 255, 0.085);
     --line-strong: rgba(255, 255, 255, 0.17);
 
     --blue: #60a5fa;
+    --blue-solid: #2563eb;
     --blue-soft: rgba(59, 130, 246, 0.14);
     --blue-border: rgba(96, 165, 250, 0.58);
-    --blue-glow: rgba(96, 165, 250, 0.26);
+    --blue-glow: rgba(96, 165, 250, 0.30);
 
     --violet: #a78bfa;
     --cyan: #22d3ee;
@@ -71,12 +77,58 @@
     --green-soft: rgba(34, 197, 94, 0.14);
     --green-border: rgba(74, 222, 128, 0.48);
 
+    --red: #f87171;
+    --red-soft: rgba(239, 68, 68, 0.16);
+    --red-border: rgba(248, 113, 113, 0.52);
+
     --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.38), 0 1px 2px rgba(255, 255, 255, 0.04);
     --shadow-pill: 0 10px 28px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.07);
     --shadow-focus: 0 0 0 3px var(--blue-glow), 0 12px 32px rgba(0, 0, 0, 0.45);
   }
 
   * { box-sizing: border-box; }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .skip-link {
+    position: fixed;
+    top: -100px;
+    left: 14px;
+    z-index: 120;
+    background: var(--blue-solid);
+    color: #fff;
+    padding: 8px 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 640;
+    text-decoration: none;
+    box-shadow: var(--shadow-focus);
+    transition: top 0.14s ease;
+  }
+  .skip-link:focus,
+  .skip-link:focus-visible {
+    top: 12px;
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+  }
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+    box-shadow: var(--shadow-focus);
+  }
   html, body {
     margin: 0;
     padding: 0;
@@ -120,9 +172,11 @@
     flex-shrink: 0;
   }
   .brand-title {
+    margin: 0;
     font-size: 18.5px;
     font-weight: 660;
     letter-spacing: -0.02em;
+    line-height: 1.2;
   }
   .repo-badge {
     font-family: var(--mono);
@@ -186,6 +240,25 @@
     font-size: 12px;
     line-height: 1.25;
   }
+  .sse-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--green-soft);
+    border: 1px solid var(--green-border);
+    color: var(--green);
+    font-size: 11px;
+    font-weight: 640;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .sse-badge.offline {
+    background: var(--amber-soft);
+    border-color: var(--amber-border);
+    color: var(--amber);
+  }
   .sse-dot {
     width: 7px;
     height: 7px;
@@ -194,7 +267,75 @@
     box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
     flex-shrink: 0;
   }
-  .sse-dot.offline { background: var(--ink-ter); box-shadow: none; }
+  .sse-dot.offline { background: var(--amber-line); box-shadow: none; }
+  .sse-reconnect-btn {
+    appearance: none;
+    border: 1px solid var(--amber-border);
+    background: var(--amber-soft);
+    color: var(--amber);
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 640;
+    padding: 2px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .sse-reconnect-btn:hover { filter: brightness(1.06); }
+  .sse-reconnect-btn[hidden] { display: none; }
+
+  /* Slim Status / Error Banner below Topbar */
+  .status-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 18px 10px;
+    padding: 9px 14px;
+    border-radius: 14px;
+    background: var(--amber-soft);
+    border: 1px solid var(--amber-border);
+    color: var(--amber);
+    font-size: 12.5px;
+    font-weight: 560;
+    box-shadow: var(--shadow-card);
+  }
+  .status-banner.open { display: flex; }
+  .status-banner.error {
+    background: var(--red-soft);
+    border-color: var(--red-border);
+    color: var(--red);
+  }
+  .status-banner-msg {
+    flex: 1;
+    min-width: 0;
+    word-break: break-word;
+  }
+  .status-banner-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .status-banner-btn {
+    appearance: none;
+    border: 1px solid currentColor;
+    background: var(--bg-elevated);
+    color: inherit;
+    font-family: var(--sans);
+    font-size: 11.5px;
+    font-weight: 640;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .status-banner-btn.primary {
+    background: var(--blue-solid);
+    border-color: var(--blue-solid);
+    color: #fff;
+  }
 
   .icon-pill {
     appearance: none;
@@ -208,6 +349,7 @@
     padding: 6px 11px;
     border-radius: 999px;
     cursor: pointer;
+    white-space: nowrap;
     transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
   }
   .icon-pill:hover { background: var(--bg-elevated); border-color: var(--line-strong); }
@@ -474,6 +616,11 @@
     gap: 10px;
   }
   .f-card {
+    appearance: none;
+    width: 100%;
+    text-align: left;
+    font-family: var(--sans);
+    color: var(--ink);
     background: var(--bg-elevated);
     border: 1px solid var(--line-strong);
     border-radius: 13px;
@@ -1050,7 +1197,7 @@
     cursor: pointer;
     transition: background 0.14s ease;
   }
-  .star-link-row:hover { background: var(--bg-soft); }
+  .star-link-row:hover { background: var(--bg-subtle); }
   .star-link-name {
     flex: 1;
     min-width: 0;
@@ -1096,8 +1243,8 @@
     cursor: pointer;
   }
   .mini-action-btn.primary {
-    background: var(--blue);
-    border-color: var(--blue);
+    background: var(--blue-solid);
+    border-color: var(--blue-solid);
     color: #fff;
   }
 
@@ -1144,7 +1291,7 @@
     height: 28px;
     border-radius: 999px;
     border: none;
-    background: var(--blue);
+    background: var(--blue-solid);
     color: #fff;
     font-size: 11px;
     display: inline-flex;
@@ -1222,6 +1369,22 @@
     opacity: 0;
     height: 22px;
     cursor: pointer;
+    pointer-events: auto;
+  }
+  .replay-track-wrap:focus-within {
+    border-radius: 999px;
+    box-shadow: var(--shadow-focus);
+  }
+  .replay-track-wrap:focus-within .replay-thumb,
+  .replay-track-wrap.slider-focused .replay-thumb {
+    width: 15px;
+    height: 15px;
+    border-width: 2.5px;
+    box-shadow: 0 0 0 4px var(--blue-glow), 0 1px 6px rgba(0, 113, 227, 0.5);
+  }
+  .replay-slider:focus-visible {
+    outline: none;
+    box-shadow: none;
   }
   .replay-thumb {
     position: absolute;
@@ -1277,6 +1440,15 @@
     padding: 0 2px;
   }
   .replay-ev-readout {
+    appearance: none;
+    border: none;
+    background: transparent;
+    padding: 2px 4px;
+    border-radius: 8px;
+    font-family: var(--sans);
+    font-size: inherit;
+    color: inherit;
+    text-align: left;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -1285,6 +1457,7 @@
     white-space: nowrap;
     cursor: pointer;
     min-width: 0;
+    max-width: 100%;
   }
   .replay-ev-readout:hover .replay-ev-name { color: var(--blue); }
   .replay-live-dot {
@@ -1458,7 +1631,7 @@
   .promote-btn {
     appearance: none;
     border: none;
-    background: var(--blue);
+    background: var(--blue-solid);
     color: #fff;
     font-size: 12.5px;
     font-weight: 620;
@@ -1467,6 +1640,49 @@
     cursor: pointer;
     flex-shrink: 0;
   }
+  .is-busy {
+    opacity: 0.62;
+    cursor: wait !important;
+    pointer-events: none;
+  }
+  .inline-confirm-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .inline-confirm-yes {
+    appearance: none;
+    border: 1px solid var(--red-border);
+    background: var(--red);
+    color: #fff;
+    font-family: var(--sans);
+    font-size: 11.5px;
+    font-weight: 640;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  html[data-theme="dark"] .inline-confirm-yes {
+    background: #dc2626;
+    border-color: #ef4444;
+    color: #fff;
+  }
+  .inline-confirm-no {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-elevated);
+    color: var(--ink-sec);
+    font-family: var(--sans);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .inline-confirm-no:hover { color: var(--ink); }
   .promo-btn-row {
     display: flex;
     align-items: center;
@@ -1528,9 +1744,25 @@
     padding: 11px 0;
     border-top: 1px solid var(--line);
     font-size: 13.5px;
+  }
+  .retro-row-trigger {
+    appearance: none;
+    border: none;
+    background: transparent;
+    padding: 2px 4px;
+    margin: -2px -4px;
+    border-radius: 8px;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
     cursor: pointer;
   }
-  .retro-alert-row:hover { color: var(--blue); }
+  .retro-row-trigger:hover { color: var(--blue); }
   .warn-dot {
     width: 20px;
     height: 20px;
@@ -1570,29 +1802,45 @@
 
   .repo-select {
     appearance: none;
+    -webkit-appearance: none;
     border: 1px solid var(--line-strong);
-    background: var(--bg-subtle);
+    background-color: var(--bg-subtle);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235c6068' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    background-size: 11px 11px;
     color: var(--ink-sec);
     font-family: var(--mono);
     font-size: 11.5px;
     font-weight: 560;
-    padding: 3px 22px 3px 10px;
+    padding: 3px 26px 3px 10px;
     border-radius: 999px;
     cursor: pointer;
     max-width: 190px;
     text-overflow: ellipsis;
   }
+  html[data-theme="dark"] .repo-select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  }
   .replay-sess-select {
     appearance: none;
+    -webkit-appearance: none;
     border: 1px solid var(--line);
-    background: var(--bg-subtle);
+    background-color: var(--bg-subtle);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%235c6068' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 6px center;
+    background-size: 9px 9px;
     color: var(--ink-sec);
     font-family: var(--mono);
     font-size: 10.5px;
-    padding: 2px 8px;
+    padding: 2px 20px 2px 8px;
     border-radius: 999px;
     cursor: pointer;
-    max-width: 112px;
+    max-width: 116px;
+  }
+  html[data-theme="dark"] .replay-sess-select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
   }
   .retro-actions {
     display: inline-flex;
@@ -1771,6 +2019,21 @@
     display: none;
   }
   .toast.show { display: block; }
+  .toast.toast-error {
+    background: #b91c1c;
+    color: #fff;
+  }
+  .sidebar-backdrop {
+    display: none;
+  }
+  .flow-empty-box {
+    padding: 24px 14px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
 
   @media (max-width: 1280px) {
     .cosmos-hint { display: none; }
@@ -1784,9 +2047,351 @@
     .cosmos-hud-tl { max-width: 100%; }
     .cosmos-hint { display: none; }
   }
+  @media (max-width: 768px) {
+    html, body {
+      min-height: 100dvh;
+    }
+    body.map-viewport-lock {
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px 8px;
+      padding: 6px 10px;
+    }
+    .brand-group {
+      order: 1;
+      gap: 6px;
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+    }
+    .brand-title {
+      font-size: 15px;
+    }
+    .repo-badge {
+      display: none !important;
+    }
+    .repo-select {
+      max-width: 110px;
+      min-height: 44px;
+      min-width: 44px;
+      padding: 0 24px 0 10px;
+      font-size: 11px;
+    }
+    .right-controls {
+      order: 2;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .savings-pill {
+      padding: 0 6px;
+      min-height: 44px;
+      gap: 4px;
+      border-radius: 999px;
+    }
+    #savingsText {
+      display: none;
+    }
+    .icon-pill {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+      font-size: 12px;
+    }
+    .segmented-pill {
+      order: 3;
+      width: 100%;
+      justify-content: space-between;
+      padding: 0;
+      gap: 2px;
+    }
+    .seg-btn {
+      flex: 1;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 8px;
+      font-size: 12.5px;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .status-banner {
+      margin: 0 8px 6px;
+      padding: 8px 10px;
+      flex-wrap: wrap;
+    }
+    .status-banner-btn {
+      min-height: 44px;
+      min-width: 44px;
+      padding: 0 12px;
+    }
+    .main-wrap {
+      padding: 4px 10px 24px;
+    }
+    .main-wrap.map-mode {
+      flex: 1 1 0;
+      min-height: 0;
+      width: 100%;
+      padding: 0 8px 8px;
+      display: flex;
+      flex-direction: column;
+    }
+    #panelMap.active {
+      flex: 1 1 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .cosmos-shell {
+      flex: 1 1 0;
+      height: auto;
+      min-height: 0;
+      border-radius: 16px;
+      position: relative;
+    }
+    .sidebar-backdrop.open {
+      display: block;
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.36);
+      z-index: 25;
+    }
+    .map-sidebar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: min(300px, 84vw);
+      z-index: 30;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+    }
+    .cosmos-stage {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .cosmos-canvas {
+      position: absolute;
+      inset: 0;
+    }
+    .cosmos-hud-tl,
+    .cosmos-hud-tr {
+      position: relative;
+      top: auto;
+      left: auto;
+      right: auto;
+      max-width: 100%;
+      width: 100%;
+      padding: 6px 8px 0;
+      z-index: 12;
+      pointer-events: auto;
+    }
+    .cosmos-hud-tl {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .cosmos-hud-tl .search-glass {
+      flex: 1 1 120px;
+      min-width: 0;
+      width: auto;
+      min-height: 44px;
+      padding: 0 12px;
+      font-size: 13px;
+    }
+    .legend-bar {
+      width: 100%;
+      max-width: 100%;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding: 2px 4px;
+      gap: 4px;
+    }
+    .legend-bar::-webkit-scrollbar { display: none; }
+    .group-chip {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 11px;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+    .cosmos-hud-tr {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding-bottom: 4px;
+    }
+    .cosmos-hud-tr::-webkit-scrollbar { display: none; }
+    .cosmos-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 11px;
+      flex-shrink: 0;
+      white-space: nowrap;
+      justify-content: center;
+    }
+    .dim-pill {
+      flex-shrink: 0;
+      padding: 0;
+    }
+    .dim-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .forces-popover {
+      top: 156px;
+      right: 8px;
+      left: 8px;
+      width: auto;
+      max-width: calc(100% - 16px);
+    }
+    .star-card {
+      left: 8px;
+      right: 8px;
+      bottom: 70px;
+      width: auto;
+      max-width: calc(100% - 16px);
+    }
+    .bottom-dock {
+      bottom: 8px;
+      left: 8px;
+      right: 8px;
+      transform: none;
+      width: auto;
+      max-width: calc(100% - 16px);
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding: 4px 6px;
+      gap: 4px;
+    }
+    .bottom-dock::-webkit-scrollbar { display: none; }
+    .filter-chip,
+    .prune-btn,
+    .inline-confirm-yes,
+    .inline-confirm-no {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 12px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .replay-dock {
+      bottom: 8px;
+      left: 8px;
+      right: 8px;
+      transform: none;
+      width: auto;
+      max-width: calc(100% - 16px);
+      padding: 8px 10px;
+      border-radius: 18px;
+      overflow: hidden;
+    }
+    .replay-row-main {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .replay-play-circle {
+      width: 44px;
+      height: 44px;
+      min-width: 44px;
+      min-height: 44px;
+    }
+    .replay-track-wrap {
+      flex: 1 1 120px;
+      min-width: 80px;
+      height: 44px;
+    }
+    .replay-slider {
+      height: 44px;
+    }
+    .replay-windows {
+      order: 4;
+      width: 100%;
+      justify-content: space-between;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 2px;
+    }
+    .replay-windows::-webkit-scrollbar { display: none; }
+    .replay-win-chip,
+    .replay-icon-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .replay-row-sub {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .replay-sub-right {
+      flex-wrap: wrap;
+      max-width: 100%;
+    }
+    .replay-sess-select {
+      min-height: 44px;
+      max-width: 130px;
+    }
+    .mini-action-btn,
+    .retro-mini-btn,
+    .promote-btn,
+    .sse-reconnect-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+  }
+  @media (max-width: 480px) {
+    .brand-title {
+      display: none;
+    }
+    .repo-select {
+      max-width: 96px;
+    }
+    .sse-badge-label {
+      display: none;
+    }
+  }
 </style>
 </head>
-<body>
+<body class="map-viewport-lock">
+<a class="skip-link" id="skipLink" href="#mainWrap">跳转到主内容</a>
 
 <header class="topbar">
   <div class="brand-group">
@@ -1797,40 +2402,52 @@
         <path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.8 2.8M15.2 15.2L18 18M18 6l-2.8 2.8M8.8 15.2L6 18" stroke-linecap="round" stroke-opacity="0.7"/>
       </svg>
     </div>
-    <span class="brand-title">Organon</span>
+    <h1 class="brand-title">Organon</h1>
     <span class="repo-badge" id="repoBadge" style="display:none">loading...</span>
-    <select class="repo-select" id="wsSelect" title="Switch Workspace"></select>
+    <select class="repo-select" id="wsSelect" title="Switch Workspace" aria-label="切换工作区"></select>
   </div>
 
-  <nav class="segmented-pill" role="tablist">
-    <button class="seg-btn" data-tab="flow" id="tabBtnFlow">实时回路</button>
-    <button class="seg-btn active" data-tab="map" id="tabBtnMap">知识地图</button>
-    <button class="seg-btn" data-tab="distill" id="tabBtnDistill">向上蒸馏</button>
+  <nav class="segmented-pill" id="mainTablist" role="tablist" aria-label="主导航">
+    <button type="button" class="seg-btn" data-tab="flow" id="tabBtnFlow" role="tab" aria-selected="false" aria-controls="panelFlow" tabindex="-1">实时回路</button>
+    <button type="button" class="seg-btn active" data-tab="map" id="tabBtnMap" role="tab" aria-selected="true" aria-controls="panelMap" tabindex="0">知识地图</button>
+    <button type="button" class="seg-btn" data-tab="distill" id="tabBtnDistill" role="tab" aria-selected="false" aria-controls="panelDistill" tabindex="-1">向上蒸馏</button>
   </nav>
 
   <div class="right-controls">
     <div class="savings-pill">
-      <span class="sse-dot" id="sseDot"></span>
+      <span class="sse-badge" id="sseBadge" title="实时连接正常">
+        <span class="sse-dot" id="sseDot" aria-hidden="true"></span>
+        <span class="sse-badge-label" id="sseBadgeLabel">实时</span>
+      </span>
+      <button type="button" class="sse-reconnect-btn" id="sseReconnectBtn" hidden>重连</button>
       <span id="savingsText">--</span>
     </div>
-    <button class="icon-pill" id="langBtn" title="Switch Language">中 / EN</button>
-    <button class="icon-pill" id="themeBtn" title="Switch Theme">◐</button>
+    <button type="button" class="icon-pill" id="langBtn" title="Switch Language" aria-label="切换语言">中 / EN</button>
+    <button type="button" class="icon-pill" id="themeBtn" title="Switch Theme" aria-label="切换主题">◐</button>
   </div>
 </header>
 
-<main class="main-wrap map-mode" id="mainWrap">
+<div class="status-banner" id="statusBanner" role="alert" aria-live="assertive">
+  <span class="status-banner-msg" id="statusBannerMsg"></span>
+  <span class="status-banner-actions">
+    <button type="button" class="status-banner-btn primary" id="statusBannerRetryBtn">重试</button>
+    <button type="button" class="status-banner-btn" id="statusBannerDismissBtn" aria-label="关闭提示">✕</button>
+  </span>
+</div>
+
+<main class="main-wrap map-mode" id="mainWrap" tabindex="-1">
   <!-- TAB 1: LIVE FLOW (MASTER-DETAIL TRACE WORKBENCH) -->
-  <section class="tab-panel" id="panelFlow">
+  <section class="tab-panel" id="panelFlow" role="tabpanel" aria-labelledby="tabBtnFlow">
     <div class="flow-workbench">
-      <aside class="flow-timeline-pane">
+      <aside class="flow-timeline-pane" id="flowTimelineAside" aria-label="实时事件流">
         <div class="flow-pane-head">
           <div class="flow-pane-title-row">
             <span class="flow-pane-title" id="flowTimelineTitle">实时事件流</span>
             <span class="flow-pane-count" id="flowTimelineCount">0</span>
           </div>
           <div class="flow-filter-row">
-            <select class="flow-select" id="flowSessionFilter"></select>
-            <select class="flow-select" id="flowKindFilter"></select>
+            <select class="flow-select" id="flowSessionFilter" aria-label="按会话筛选"></select>
+            <select class="flow-select" id="flowKindFilter" aria-label="按事件类型筛选"></select>
           </div>
         </div>
         <div class="flow-timeline-list" id="flowTimelineList"></div>
@@ -1842,16 +2459,17 @@
   </section>
 
   <!-- TAB 2: 2D OBSIDIAN STAR GRAPH + COLLAPSIBLE DIRECTORY + LOD -->
-  <section class="tab-panel active" id="panelMap">
+  <section class="tab-panel active" id="panelMap" role="tabpanel" aria-labelledby="tabBtnMap">
     <div class="cosmos-shell" id="cosmosShell">
+      <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
       <!-- Collapsible Left Directory Sidebar -->
-      <aside class="map-sidebar collapsed" id="mapSidebar">
+      <aside class="map-sidebar collapsed" id="mapSidebar" aria-label="目录索引">
         <div class="map-sidebar-head">
           <div class="map-sidebar-title">
             <span id="sidebarTitle">目录</span>
             <span class="map-sidebar-count" id="sidebarCount">0</span>
           </div>
-          <button class="icon-pill" id="sidebarCloseBtn" style="padding:3px 9px;" title="Collapse Directory">✕</button>
+          <button type="button" class="icon-pill" id="sidebarCloseBtn" style="padding:3px 9px;" title="Collapse Directory" aria-label="收起目录"><span aria-hidden="true">✕</span></button>
         </div>
         <div class="map-sidebar-body" id="mapSidebarBody"></div>
       </aside>
@@ -1863,49 +2481,49 @@
 
         <!-- Top-Left: Directory Toggle + Search & Branch Constellation Legend with Counts -->
         <div class="cosmos-hud-tl">
-          <button class="cosmos-btn" id="dirToggleBtn" title="Toggle Directory">☰</button>
-          <input type="search" class="search-glass" id="mapSearch" placeholder="搜索节点..." />
+          <button type="button" class="cosmos-btn" id="dirToggleBtn" title="Toggle Directory" aria-label="展开或收起目录" aria-expanded="false">☰</button>
+          <input type="search" class="search-glass" id="mapSearch" placeholder="搜索节点..." aria-label="搜索星图节点" />
           <div class="legend-bar" id="branchLegend">
-            <button class="group-chip active" data-bgroup="all"><span id="grpAll"></span><span class="g-cnt" id="cntAll">0</span></button>
-            <button class="group-chip" data-bgroup="docs"><span class="g-dot" style="background:#60a5fa"></span><span id="grpDocs"></span><span class="g-cnt" id="cntDocs">0</span></button>
-            <button class="group-chip" data-bgroup="rules"><span class="g-dot" style="background:#a78bfa"></span><span id="grpRules"></span><span class="g-cnt" id="cntRules">0</span></button>
-            <button class="group-chip" data-bgroup="skills"><span class="g-dot" style="background:#22d3ee"></span><span id="grpSkills"></span><span class="g-cnt" id="cntSkills">0</span></button>
-            <button class="group-chip" data-bgroup="shields"><span class="g-dot" style="background:#f59e0b"></span><span id="grpShields"></span><span class="g-cnt" id="cntShields">0</span></button>
-            <button class="group-chip" data-bgroup="mem_mcp"><span class="g-dot" style="background:#34d399"></span><span id="grpMem"></span><span class="g-cnt" id="cntMem">0</span></button>
+            <button type="button" class="group-chip active" data-bgroup="all"><span id="grpAll"></span><span class="g-cnt" id="cntAll">0</span></button>
+            <button type="button" class="group-chip" data-bgroup="docs"><span class="g-dot" style="background:#60a5fa" aria-hidden="true"></span><span id="grpDocs"></span><span class="g-cnt" id="cntDocs">0</span></button>
+            <button type="button" class="group-chip" data-bgroup="rules"><span class="g-dot" style="background:#a78bfa" aria-hidden="true"></span><span id="grpRules"></span><span class="g-cnt" id="cntRules">0</span></button>
+            <button type="button" class="group-chip" data-bgroup="skills"><span class="g-dot" style="background:#22d3ee" aria-hidden="true"></span><span id="grpSkills"></span><span class="g-cnt" id="cntSkills">0</span></button>
+            <button type="button" class="group-chip" data-bgroup="shields"><span class="g-dot" style="background:#f59e0b" aria-hidden="true"></span><span id="grpShields"></span><span class="g-cnt" id="cntShields">0</span></button>
+            <button type="button" class="group-chip" data-bgroup="mem_mcp"><span class="g-dot" style="background:#34d399" aria-hidden="true"></span><span id="grpMem"></span><span class="g-cnt" id="cntMem">0</span></button>
           </div>
         </div>
 
         <!-- Top-Right: 2D/3D Switch + 3D Strata + Repo Focus + Timelapse + Real Telemetry Replay + Reset + Physics Sliders -->
         <div class="cosmos-hud-tr">
           <div class="dim-pill" id="dimToggle" role="group" aria-label="2D or 3D view">
-            <button class="dim-btn" data-dim="2d" id="dim2dBtn">2D</button>
-            <button class="dim-btn active" data-dim="3d" id="dim3dBtn">3D</button>
+            <button type="button" class="dim-btn" data-dim="2d" id="dim2dBtn">2D</button>
+            <button type="button" class="dim-btn active" data-dim="3d" id="dim3dBtn">3D</button>
           </div>
-          <button class="cosmos-btn" id="strataToggleBtn" style="display:none;"></button>
-          <button class="cosmos-btn" id="repoFocusBtn"></button>
-          <button class="cosmos-btn" id="timelapseBtn"></button>
-          <button class="cosmos-btn" id="replayBtn"></button>
-          <button class="cosmos-btn" id="fitBtn" title="Reset Camera">⌖</button>
-          <button class="cosmos-btn" id="forcesBtn" title="Physics Forces">⚙️</button>
+          <button type="button" class="cosmos-btn" id="strataToggleBtn" style="display:none;"></button>
+          <button type="button" class="cosmos-btn" id="repoFocusBtn"></button>
+          <button type="button" class="cosmos-btn" id="timelapseBtn"></button>
+          <button type="button" class="cosmos-btn" id="replayBtn"></button>
+          <button type="button" class="cosmos-btn" id="fitBtn" title="Reset Camera" aria-label="重置视角"><span aria-hidden="true">⌖</span></button>
+          <button type="button" class="cosmos-btn" id="forcesBtn" title="Physics Forces" aria-label="物理参数设置"><span aria-hidden="true">⚙️</span></button>
         </div>
 
         <!-- Obsidian-style Force Sliders Popover -->
         <div class="forces-popover" id="forcesPopover">
           <div class="force-row">
             <div class="force-label"><span id="lblCenterForce"></span><span id="valCenterForce">0.015</span></div>
-            <input type="range" class="force-slider" id="sldCenter" min="5" max="60" value="15" />
+            <input type="range" class="force-slider" id="sldCenter" min="5" max="60" value="15" aria-labelledby="lblCenterForce" />
           </div>
           <div class="force-row">
             <div class="force-label"><span id="lblRepelForce"></span><span id="valRepelForce">760</span></div>
-            <input type="range" class="force-slider" id="sldRepel" min="200" max="1400" value="760" />
+            <input type="range" class="force-slider" id="sldRepel" min="200" max="1400" value="760" aria-labelledby="lblRepelForce" />
           </div>
           <div class="force-row">
             <div class="force-label"><span id="lblLinkDist"></span><span id="valLinkDist">112</span></div>
-            <input type="range" class="force-slider" id="sldDist" min="50" max="200" value="112" />
+            <input type="range" class="force-slider" id="sldDist" min="50" max="200" value="112" aria-labelledby="lblLinkDist" />
           </div>
           <div class="force-toggle-row" id="autoRotateRow">
             <span id="lblAutoRotate"></span>
-            <button type="button" class="force-switch" id="autoRotateToggle" role="switch" aria-checked="false"></button>
+            <button type="button" class="force-switch" id="autoRotateToggle" role="switch" aria-checked="false" aria-labelledby="lblAutoRotate"></button>
           </div>
         </div>
 
@@ -1916,54 +2534,54 @@
               <div class="star-card-title" id="starCardTitle"></div>
               <div class="star-card-uri" id="starCardUri"></div>
             </div>
-            <button class="icon-pill" id="starCardClose" style="padding:3px 9px;">✕</button>
+            <button type="button" class="icon-pill" id="starCardClose" style="padding:3px 9px;" aria-label="关闭节点详情"><span aria-hidden="true">✕</span></button>
           </div>
           <div class="star-card-sub" id="starCardSub"></div>
           <div class="star-card-links" id="starCardLinks" style="display:none;"></div>
           <div class="star-card-actions">
-            <button class="mini-action-btn primary" id="starReadBtn"></button>
-            <button class="mini-action-btn" id="starFlowBtn"></button>
-            <button class="mini-action-btn" id="starFireBtn">⚡</button>
+            <button type="button" class="mini-action-btn primary" id="starReadBtn"></button>
+            <button type="button" class="mini-action-btn" id="starFlowBtn"></button>
+            <button type="button" class="mini-action-btn" id="starFireBtn" aria-label="触发节点脉冲放电"><span aria-hidden="true">⚡</span></button>
           </div>
         </div>
 
         <!-- Real Telemetry Replay Single-Capsule Dock -->
         <div class="replay-dock" id="replayDock">
           <div class="replay-row-main">
-            <button class="replay-play-circle" id="replayPlayBtn" title="Play / Pause">▶</button>
+            <button type="button" class="replay-play-circle" id="replayPlayBtn" title="Play / Pause" aria-label="播放或暂停回放">▶</button>
             <div class="replay-track-wrap" id="replayTrackWrap">
               <div class="replay-track-bg"><div class="replay-track-fill" id="replayTrackFill"></div></div>
               <div class="replay-ticks" id="replayTicks"></div>
               <div class="replay-thumb" id="replayThumb" style="left:0%"></div>
-              <input type="range" class="replay-slider" id="replaySlider" min="0" max="0" value="0" />
+              <input type="range" class="replay-slider" id="replaySlider" min="0" max="0" value="0" aria-label="回放时间轴" />
             </div>
             <div class="replay-windows" id="replayWindows">
-              <button class="replay-win-chip" data-rmin="15">15m</button>
-              <button class="replay-win-chip active" data-rmin="30">30m</button>
-              <button class="replay-win-chip" data-rmin="120">2h</button>
-              <button class="replay-win-chip" data-rmin="1440">24h</button>
-              <button class="replay-win-chip" data-rmin="0" id="replayWinAll"></button>
+              <button type="button" class="replay-win-chip" data-rmin="15">15m</button>
+              <button type="button" class="replay-win-chip active" data-rmin="30">30m</button>
+              <button type="button" class="replay-win-chip" data-rmin="120">2h</button>
+              <button type="button" class="replay-win-chip" data-rmin="1440">24h</button>
+              <button type="button" class="replay-win-chip" data-rmin="0" id="replayWinAll"></button>
             </div>
-            <button class="replay-icon-btn" id="replayCloseBtn" title="Close">✕</button>
+            <button type="button" class="replay-icon-btn" id="replayCloseBtn" title="Close" aria-label="关闭回放"><span aria-hidden="true">✕</span></button>
           </div>
           <div class="replay-row-sub">
             <div id="replayMetaRow" style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;overflow:hidden;"></div>
             <div class="replay-sub-right" id="replaySubRight">
-              <select class="replay-sess-select" id="replaySessionSelect" title="Filter Agent / Session"></select>
+              <select class="replay-sess-select" id="replaySessionSelect" title="Filter Agent / Session" aria-label="按会话筛选回放"></select>
               <span class="replay-counter" id="replayCounter">0 / 0</span>
-              <button class="replay-icon-btn" id="replaySpeedBtn" title="Playback Speed">1x</button>
-              <button class="replay-icon-btn" id="replayRestartBtn" title="Restart">↺</button>
+              <button type="button" class="replay-icon-btn" id="replaySpeedBtn" title="Playback Speed" aria-label="切换回放倍速">1x</button>
+              <button type="button" class="replay-icon-btn" id="replayRestartBtn" title="Restart" aria-label="重新开始回放"><span aria-hidden="true">↺</span></button>
             </div>
           </div>
         </div>
 
         <!-- Bottom Floating Health Dock -->
         <div class="bottom-dock" id="mapDock">
-          <button class="filter-chip active" data-filter="all" id="fltAll"></button>
-          <button class="filter-chip" data-filter="active" id="fltActive"></button>
-          <button class="filter-chip" data-filter="fading" id="fltFading"></button>
-          <button class="filter-chip" data-filter="orphan" id="fltOrphan"></button>
-          <button class="prune-btn" id="pruneBtn"></button>
+          <button type="button" class="filter-chip active" data-filter="all" id="fltAll"></button>
+          <button type="button" class="filter-chip" data-filter="active" id="fltActive"></button>
+          <button type="button" class="filter-chip" data-filter="fading" id="fltFading"></button>
+          <button type="button" class="filter-chip" data-filter="orphan" id="fltOrphan"></button>
+          <button type="button" class="prune-btn" id="pruneBtn"></button>
         </div>
 
         <div class="cosmos-hint" id="cosmosHint"></div>
@@ -1972,7 +2590,7 @@
   </section>
 
   <!-- TAB 3: DISTILL -->
-  <section class="tab-panel" id="panelDistill">
+  <section class="tab-panel" id="panelDistill" role="tabpanel" aria-labelledby="tabBtnDistill">
     <div class="distill-grid">
       <div>
         <h2 class="section-kicker" id="distillLadderTitle"></h2>
@@ -1990,19 +2608,20 @@
 </main>
 
 <!-- Slide-over Content Inspector Drawer -->
-<div class="drawer-backdrop" id="drawerBackdrop"></div>
-<aside class="drawer" id="drawer">
+<div class="drawer-backdrop" id="drawerBackdrop" aria-hidden="true"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerUri" tabindex="-1">
   <div class="drawer-head">
     <div class="drawer-uri" id="drawerUri"></div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
-      <button class="icon-pill" id="drawerToFlowBtn"></button>
-      <button class="icon-pill" id="drawerCloseBtn">✕</button>
+      <button type="button" class="icon-pill" id="drawerToFlowBtn"></button>
+      <button type="button" class="icon-pill" id="drawerCloseBtn" aria-label="关闭文档抽屉"><span aria-hidden="true">✕</span></button>
     </div>
   </div>
   <div class="drawer-body" id="drawerBody"></div>
 </aside>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+<div class="sr-only" id="sseLiveRegion" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <script src="/assets/three.organon.min.js"></script>
 <script>
@@ -2147,7 +2766,53 @@
       amhTitle: (n) => `🔄 AMH 跨 AI 纠错流 · ${n}`,
       amhOnline: "桥接在线",
       amhOffline: "未连接",
-      amhEmpty: "暂无待蒸馏的 AMH 纠错记录"
+      amhEmpty: "暂无待蒸馏的 AMH 纠错记录",
+      skipToMain: "跳转到主内容",
+      navMain: "主导航",
+      ariaWsSelect: "切换工作区",
+      ariaLangBtn: "切换语言",
+      ariaThemeBtn: "切换主题",
+      ariaFlowAside: "实时事件流",
+      ariaFlowSess: "按会话筛选",
+      ariaFlowKind: "按事件类型筛选",
+      ariaSidebar: "目录索引",
+      ariaSidebarClose: "收起目录",
+      ariaDirToggle: "展开或收起目录",
+      ariaMapSearch: "搜索星图节点",
+      ariaFitBtn: "重置视角",
+      ariaForcesBtn: "物理参数设置",
+      ariaStarClose: "关闭节点详情",
+      ariaStarFire: "触发节点脉冲放电",
+      ariaReplayPlay: "播放回放",
+      ariaReplayPause: "暂停回放",
+      ariaReplaySlider: "回放时间轴",
+      ariaReplayClose: "关闭回放",
+      ariaReplaySess: "按会话筛选回放",
+      ariaReplaySpeed: "切换回放倍速",
+      ariaReplayRestart: "重新开始回放",
+      ariaDrawerClose: "关闭文档抽屉",
+      ariaDismissBanner: "关闭提示",
+      sseLive: "实时",
+      sseOffline: "离线",
+      sseLiveTitle: "实时事件流已连接",
+      sseOfflineTitle: "实时事件流已断开，点击重连",
+      sseReconnect: "重连",
+      sseLiveAnnounce: "实时连接已恢复",
+      sseOfflineAnnounce: "实时连接已断开",
+      loadingSnapshot: "正在加载快照...",
+      snapshotErr: (msg) => `加载工作区快照失败：${msg}`,
+      retryBtn: "重试",
+      replayErr: (msg) => `加载回放失败：${msg}`,
+      jumpFlowErr: (msg) => `跳转实时回路失败：${msg}`,
+      mutationErr: (msg) => `操作失败：${msg}`,
+      clipboardErr: "无法写入剪贴板，请检查浏览器权限",
+      resetFiltersBtn: "重置筛选",
+      confirmBtn: "确认",
+      cancelBtn: "取消",
+      confirmPrune: "确认清理",
+      confirmUnbind: "确认解绑",
+      confirmUndo: "确认撤销",
+      retroFixPrompt: (uri) => `请阅读复盘 ${uri}，为其中根因补充一个自动化 0-Token 门禁检查或单元测试，并在复盘文档中标注 Guard 字段。`
     },
     en: {
       tabFlow: "Live Flow",
@@ -2288,7 +2953,53 @@
       amhTitle: (n) => `🔄 AMH Corrections Stream · ${n}`,
       amhOnline: "Bridge Online",
       amhOffline: "Offline",
-      amhEmpty: "No AMH corrections waiting for distillation"
+      amhEmpty: "No AMH corrections waiting for distillation",
+      skipToMain: "Skip to main content",
+      navMain: "Primary navigation",
+      ariaWsSelect: "Switch workspace",
+      ariaLangBtn: "Switch language",
+      ariaThemeBtn: "Switch theme",
+      ariaFlowAside: "Live trace stream",
+      ariaFlowSess: "Filter by session",
+      ariaFlowKind: "Filter by event kind",
+      ariaSidebar: "Directory index",
+      ariaSidebarClose: "Collapse directory",
+      ariaDirToggle: "Toggle directory",
+      ariaMapSearch: "Search knowledge map nodes",
+      ariaFitBtn: "Reset camera",
+      ariaForcesBtn: "Physics force settings",
+      ariaStarClose: "Close node details",
+      ariaStarFire: "Trigger node discharge pulse",
+      ariaReplayPlay: "Play telemetry replay",
+      ariaReplayPause: "Pause telemetry replay",
+      ariaReplaySlider: "Replay timeline scrubber",
+      ariaReplayClose: "Close replay",
+      ariaReplaySess: "Filter replay by session",
+      ariaReplaySpeed: "Change replay speed",
+      ariaReplayRestart: "Restart replay",
+      ariaDrawerClose: "Close document drawer",
+      ariaDismissBanner: "Dismiss alert",
+      sseLive: "Live",
+      sseOffline: "Offline",
+      sseLiveTitle: "Live event stream connected",
+      sseOfflineTitle: "Live event stream disconnected; click Reconnect",
+      sseReconnect: "Reconnect",
+      sseLiveAnnounce: "Live connection restored",
+      sseOfflineAnnounce: "Live connection disconnected",
+      loadingSnapshot: "Loading snapshot...",
+      snapshotErr: (msg) => `Failed to load workspace snapshot: ${msg}`,
+      retryBtn: "Retry",
+      replayErr: (msg) => `Failed to load replay: ${msg}`,
+      jumpFlowErr: (msg) => `Failed to open in Live Flow: ${msg}`,
+      mutationErr: (msg) => `Action failed: ${msg}`,
+      clipboardErr: "Could not copy to clipboard; check browser permissions",
+      resetFiltersBtn: "Reset filters",
+      confirmBtn: "Confirm",
+      cancelBtn: "Cancel",
+      confirmPrune: "Confirm Prune",
+      confirmUnbind: "Confirm Unbind",
+      confirmUndo: "Confirm Undo",
+      retroFixPrompt: (uri) => `Please read retrospective ${uri}, add an automated 0-token gate check or unit test for its root cause, and record the Guard field in the retro document.`
     }
   };
 
@@ -2327,12 +3038,180 @@
     return d.innerHTML;
   }
 
-  function showToast(msg) {
+  function showToast(msg, kind = "info") {
     const el = $("toast");
     el.textContent = msg;
+    el.classList.toggle("toast-error", kind === "error");
     el.classList.add("show");
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => el.classList.remove("show"), 2800);
+    showToast._timer = setTimeout(() => el.classList.remove("show"), 3200);
+  }
+
+  async function apiRequest(url, options = {}) {
+    let res;
+    try {
+      res = await fetch(url, options);
+    } catch (netErr) {
+      const err = new Error(netErr && netErr.message ? netErr.message : "Network error");
+      err.status = 0;
+      throw err;
+    }
+    const ct = (res.headers && res.headers.get("content-type")) || "";
+    let data = null;
+    try {
+      if (ct.includes("application/json")) {
+        data = await res.json();
+      } else {
+        const txt = await res.text();
+        try { data = JSON.parse(txt); } catch (_) { data = { raw: txt }; }
+      }
+    } catch (_) {
+      data = null;
+    }
+    if (!res.ok) {
+      const detail = (data && (data.error || data.detail || data.message)) || `HTTP ${res.status}`;
+      const err = new Error(String(detail));
+      err.status = res.status;
+      err.payload = data;
+      throw err;
+    }
+    return data;
+  }
+
+  let _bannerRetryHandler = null;
+  function showStatusBanner(msg, { isError = true, onRetry = null } = {}) {
+    const banner = $("statusBanner");
+    if (!banner) return;
+    $("statusBannerMsg").textContent = msg;
+    banner.classList.toggle("error", isError);
+    banner.classList.add("open");
+    _bannerRetryHandler = onRetry;
+    const retryBtn = $("statusBannerRetryBtn");
+    if (retryBtn) {
+      retryBtn.textContent = t().retryBtn;
+      retryBtn.style.display = onRetry ? "" : "none";
+    }
+  }
+  function hideStatusBanner() {
+    const banner = $("statusBanner");
+    if (banner) banner.classList.remove("open");
+    _bannerRetryHandler = null;
+  }
+  $("statusBannerRetryBtn").addEventListener("click", () => {
+    if (typeof _bannerRetryHandler === "function") _bannerRetryHandler();
+  });
+  $("statusBannerDismissBtn").addEventListener("click", hideStatusBanner);
+
+  let _sseOnline = true;
+  function setSseStatus(online, announce = true) {
+    const prev = _sseOnline;
+    _sseOnline = Boolean(online);
+    const tr = t();
+    const dot = $("sseDot");
+    const badge = $("sseBadge");
+    const lbl = $("sseBadgeLabel");
+    const recBtn = $("sseReconnectBtn");
+    if (dot) dot.classList.toggle("offline", !_sseOnline);
+    if (badge) {
+      badge.classList.toggle("offline", !_sseOnline);
+      badge.title = _sseOnline ? tr.sseLiveTitle : tr.sseOfflineTitle;
+    }
+    if (lbl) lbl.textContent = _sseOnline ? tr.sseLive : tr.sseOffline;
+    if (recBtn) {
+      recBtn.textContent = tr.sseReconnect;
+      recBtn.hidden = _sseOnline;
+    }
+    if (announce && prev !== _sseOnline) {
+      const liveEl = $("sseLiveRegion");
+      if (liveEl) liveEl.textContent = _sseOnline ? tr.sseLiveAnnounce : tr.sseOfflineAnnounce;
+    }
+  }
+
+  async function runGuardedMutation(btn, fn) {
+    if (!btn || btn.dataset.busy === "1") return;
+    btn.dataset.busy = "1";
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    btn.classList.add("is-busy");
+    try {
+      await fn();
+    } catch (err) {
+      showToast(t().mutationErr(err && err.message ? err.message : String(err)), "error");
+    } finally {
+      btn.dataset.busy = "0";
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+      btn.classList.remove("is-busy");
+    }
+  }
+
+  let _activeConfirmCleanup = null;
+  function armInlineConfirm(btn, { confirmLabel, cancelLabel, onConfirm }) {
+    if (!btn || btn.dataset.busy === "1") return;
+    if (typeof _activeConfirmCleanup === "function") _activeConfirmCleanup();
+
+    const tr = t();
+    const group = document.createElement("span");
+    group.className = "inline-confirm-group";
+    const yesBtn = document.createElement("button");
+    yesBtn.type = "button";
+    yesBtn.className = "inline-confirm-yes";
+    yesBtn.textContent = confirmLabel || tr.confirmBtn;
+    const noBtn = document.createElement("button");
+    noBtn.type = "button";
+    noBtn.className = "inline-confirm-no";
+    noBtn.textContent = cancelLabel || tr.cancelBtn;
+    group.appendChild(yesBtn);
+    group.appendChild(noBtn);
+
+    const prevDisplay = btn.style.display;
+    btn.style.display = "none";
+    btn.insertAdjacentElement("afterend", group);
+
+    let timer = null;
+    const cleanup = (restoreFocus = false) => {
+      clearTimeout(timer);
+      document.removeEventListener("keydown", onEsc);
+      if (group.isConnected) group.remove();
+      btn.style.display = prevDisplay;
+      if (_activeConfirmCleanup === cleanup) _activeConfirmCleanup = null;
+      if (restoreFocus && btn.isConnected) btn.focus();
+    };
+    const onEsc = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        cleanup(true);
+      }
+    };
+    _activeConfirmCleanup = cleanup;
+    document.addEventListener("keydown", onEsc);
+    timer = setTimeout(() => cleanup(false), 6000);
+
+    noBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      cleanup(true);
+    });
+    yesBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      clearTimeout(timer);
+      document.removeEventListener("keydown", onEsc);
+      yesBtn.disabled = true;
+      noBtn.disabled = true;
+      yesBtn.setAttribute("aria-busy", "true");
+      yesBtn.classList.add("is-busy");
+      try {
+        await onConfirm();
+      } catch (err) {
+        showToast(t().mutationErr(err && err.message ? err.message : String(err)), "error");
+      } finally {
+        cleanup(false);
+      }
+    });
+    yesBtn.focus();
+  }
+
+  function syncHtmlLang() {
+    document.documentElement.lang = state.lang === "en" ? "en" : "zh-CN";
   }
 
   function isDarkTheme() {
@@ -2366,17 +3245,24 @@
   $("langBtn").addEventListener("click", () => {
     state.lang = state.lang === "zh" ? "en" : "zh";
     localStorage.setItem("orgn_lang", state.lang);
+    syncHtmlLang();
     renderAll();
   });
 
   /* Tab Switching */
   function setActiveTab(tabName) {
     state.activeTab = tabName;
-    document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+    document.querySelectorAll(".seg-btn").forEach((b) => {
+      const isAct = b.dataset.tab === tabName;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-selected", isAct ? "true" : "false");
+      b.setAttribute("tabindex", isAct ? "0" : "-1");
+    });
     $("panelFlow").classList.toggle("active", tabName === "flow");
     $("panelMap").classList.toggle("active", tabName === "map");
     $("panelDistill").classList.toggle("active", tabName === "distill");
     $("mainWrap").classList.toggle("map-mode", tabName === "map");
+    document.body.classList.toggle("map-viewport-lock", tabName === "map");
     if (tabName === "map") {
       resizeCosmosCanvas();
       graphSim.alpha = Math.max(graphSim.alpha, 0.22);
@@ -2389,28 +3275,96 @@
   document.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
   });
+  const mainTablist = $("mainTablist");
+  if (mainTablist) {
+    mainTablist.addEventListener("keydown", (ev) => {
+      const tabs = Array.from(mainTablist.querySelectorAll('[role="tab"]'));
+      const curIdx = tabs.indexOf(document.activeElement);
+      if (curIdx < 0) return;
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") nextIdx = (curIdx + 1) % tabs.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (curIdx - 1 + tabs.length) % tabs.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = tabs.length - 1;
+      if (nextIdx >= 0) {
+        ev.preventDefault();
+        const target = tabs[nextIdx];
+        setActiveTab(target.dataset.tab);
+        target.focus();
+      }
+    });
+  }
 
   /* Drawer */
+  let _drawerOpener = null;
+  function getDrawerFocusable() {
+    const drawer = $("drawer");
+    if (!drawer) return [];
+    return Array.from(drawer.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter((el) => el.offsetParent !== null);
+  }
+  function onDrawerKeydown(ev) {
+    const drawer = $("drawer");
+    if (!drawer || !drawer.classList.contains("open")) return;
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeDrawer();
+      return;
+    }
+    if (ev.key === "Tab") {
+      const focusable = getDrawerFocusable();
+      if (focusable.length === 0) {
+        ev.preventDefault();
+        drawer.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (ev.shiftKey) {
+        if (document.activeElement === first || !drawer.contains(document.activeElement)) {
+          ev.preventDefault();
+          last.focus();
+        }
+      } else {
+        if (document.activeElement === last || !drawer.contains(document.activeElement)) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
+    }
+  }
   async function openDrawer(uri, rootOverride = "") {
     if (!uri) return;
+    _drawerOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     state.drawerUri = uri;
     $("drawerUri").textContent = uri;
     $("drawerBody").textContent = "Loading...";
     $("drawerBackdrop").classList.add("open");
     $("drawer").classList.add("open");
+    document.addEventListener("keydown", onDrawerKeydown);
+    requestAnimationFrame(() => {
+      const closeBtn = $("drawerCloseBtn");
+      if (closeBtn) closeBtn.focus();
+      else $("drawer").focus();
+    });
     try {
       const effRoot = rootOverride || state.currentRoot;
       const qRoot = effRoot ? `&root=${encodeURIComponent(effRoot)}` : "";
-      const res = await fetch(`/api/inspect?uri=${encodeURIComponent(uri)}${qRoot}`);
-      const data = await res.json();
+      const data = await apiRequest(`/api/inspect?uri=${encodeURIComponent(uri)}${qRoot}`);
       $("drawerBody").textContent = data.rendered || data.error || "";
     } catch (err) {
-      $("drawerBody").textContent = String(err);
+      $("drawerBody").textContent = String(err && err.message ? err.message : err);
     }
   }
   function closeDrawer() {
     $("drawerBackdrop").classList.remove("open");
     $("drawer").classList.remove("open");
+    document.removeEventListener("keydown", onDrawerKeydown);
+    if (_drawerOpener && _drawerOpener.isConnected) {
+      _drawerOpener.focus();
+    }
+    _drawerOpener = null;
   }
   $("drawerCloseBtn").addEventListener("click", closeDrawer);
   $("drawerBackdrop").addEventListener("click", closeDrawer);
@@ -2420,22 +3374,52 @@
     try {
       const effRoot = rootOverride || state.currentRoot;
       const qRoot = effRoot ? `&root=${encodeURIComponent(effRoot)}` : "";
-      const res = await fetch(`/api/inspect?uri=${encodeURIComponent(uri)}${qRoot}`);
-      const data = await res.json();
-      if (data.flow) {
+      const data = await apiRequest(`/api/inspect?uri=${encodeURIComponent(uri)}${qRoot}`);
+      if (data && data.flow) {
         state.activeFlow = data.flow;
         closeDrawer();
         setActiveTab("flow");
         renderHeader();
         renderFlow();
+      } else {
+        showToast(t().jumpFlowErr("No flow data available"), "error");
       }
-    } catch (_) {}
+    } catch (err) {
+      showToast(t().jumpFlowErr(err && err.message ? err.message : String(err)), "error");
+    }
   }
   $("drawerToFlowBtn").addEventListener("click", () => jumpUriToLiveFlow(state.drawerUri));
 
   /* Render Header */
   function renderHeader() {
+    syncHtmlLang();
     const tr = t();
+    $("skipLink").textContent = tr.skipToMain;
+    $("mainTablist").setAttribute("aria-label", tr.navMain);
+    $("wsSelect").setAttribute("aria-label", tr.ariaWsSelect);
+    $("langBtn").setAttribute("aria-label", tr.ariaLangBtn);
+    $("themeBtn").setAttribute("aria-label", tr.ariaThemeBtn);
+    $("flowTimelineAside").setAttribute("aria-label", tr.ariaFlowAside);
+    $("flowSessionFilter").setAttribute("aria-label", tr.ariaFlowSess);
+    $("flowKindFilter").setAttribute("aria-label", tr.ariaFlowKind);
+    $("mapSidebar").setAttribute("aria-label", tr.ariaSidebar);
+    $("sidebarCloseBtn").setAttribute("aria-label", tr.ariaSidebarClose);
+    $("dirToggleBtn").setAttribute("aria-label", tr.ariaDirToggle);
+    $("mapSearch").setAttribute("aria-label", tr.ariaMapSearch);
+    $("fitBtn").setAttribute("aria-label", tr.ariaFitBtn);
+    $("forcesBtn").setAttribute("aria-label", tr.ariaForcesBtn);
+    $("starCardClose").setAttribute("aria-label", tr.ariaStarClose);
+    $("starFireBtn").setAttribute("aria-label", tr.ariaStarFire);
+    $("replaySlider").setAttribute("aria-label", tr.ariaReplaySlider);
+    $("replayCloseBtn").setAttribute("aria-label", tr.ariaReplayClose);
+    $("replaySessionSelect").setAttribute("aria-label", tr.ariaReplaySess);
+    $("replaySpeedBtn").setAttribute("aria-label", tr.ariaReplaySpeed);
+    $("replayRestartBtn").setAttribute("aria-label", tr.ariaReplayRestart);
+    $("drawerCloseBtn").setAttribute("aria-label", tr.ariaDrawerClose);
+    $("statusBannerRetryBtn").textContent = tr.retryBtn;
+    $("statusBannerDismissBtn").setAttribute("aria-label", tr.ariaDismissBanner);
+    setSseStatus(_sseOnline, false);
+
     $("tabBtnFlow").textContent = tr.tabFlow;
     $("tabBtnMap").textContent = tr.tabMap;
     $("tabBtnDistill").textContent = tr.tabDistill;
@@ -2586,11 +3570,27 @@
       if (!state.activeFlow || (filtered.length > 0 && !filtered.some((ev) => ev.source.uri === state.activeFlow.source.uri && ev.ts === state.activeFlow.ts))) {
         state.activeFlow = itemsToShow[0];
       }
+    } else {
+      state.activeFlow = null;
     }
-    const flow = state.activeFlow || fallbackActive;
+    const flow = itemsToShow.length > 0 ? (state.activeFlow || fallbackActive) : null;
+    const hasFilters = Boolean(state.flowSessionFilter || state.flowKindFilter);
 
     if (itemsToShow.length === 0) {
-      listEl.innerHTML = `<div class="promo-meta" style="padding:18px 12px;text-align:center;">${esc(tr.flowNoEvents)}</div>`;
+      listEl.innerHTML = `
+        <div class="flow-empty-box">
+          <div class="promo-meta">${esc(tr.flowNoEvents)}</div>
+          ${hasFilters ? `<button type="button" class="mini-action-btn" id="flowResetFiltersBtn">${esc(tr.resetFiltersBtn)}</button>` : ""}
+        </div>
+      `;
+      const resetBtn = $("flowResetFiltersBtn");
+      if (resetBtn) {
+        resetBtn.addEventListener("click", () => {
+          state.flowSessionFilter = "";
+          state.flowKindFilter = "";
+          renderFlow();
+        });
+      }
     } else {
       listEl.innerHTML = itemsToShow.map((ev, idx) => {
         const isAct = flow && flow.source.uri === ev.source.uri && flow.ts === ev.ts;
@@ -2628,7 +3628,20 @@
 
     const insp = $("flowInspectorBody");
     if (!flow) {
-      insp.innerHTML = `<div class="promo-meta" style="padding:24px;text-align:center;">${esc(tr.flowNoEvents)}</div>`;
+      insp.innerHTML = `
+        <div class="flow-empty-box" style="padding:36px 20px;">
+          <div class="promo-meta">${esc(tr.flowNoEvents)}</div>
+          ${hasFilters ? `<button type="button" class="mini-action-btn primary" id="flowInspResetFiltersBtn">${esc(tr.resetFiltersBtn)}</button>` : ""}
+        </div>
+      `;
+      const inspReset = $("flowInspResetFiltersBtn");
+      if (inspReset) {
+        inspReset.addEventListener("click", () => {
+          state.flowSessionFilter = "";
+          state.flowKindFilter = "";
+          renderFlow();
+        });
+      }
       return;
     }
 
@@ -2651,24 +3664,24 @@
           : (rc.kind.includes("explicit") ? tr.explicitTag : tr.innateTag);
         const badgeCls = (rc.kind.includes("hebbian") || rc.kind.includes("explicit")) ? "blue" : "neutral";
         synCardsHtml += `
-          <div class="f-card ${isRule ? "rule-card" : ""}" data-uri="${esc(rc.uri)}">
+          <button type="button" class="f-card ${isRule ? "rule-card" : ""}" data-uri="${esc(rc.uri)}">
             <div class="f-card-head">
               <div class="f-card-title">${esc(rc.branch)}://${esc(rc.short_name)}</div>
               <span class="f-tag ${badgeCls}">${esc(badgeText)}</span>
             </div>
             <div class="f-card-meta">${esc(rc.summary || rc.reason)}</div>
-          </div>
+          </button>
         `;
       });
       shields.forEach((sh) => {
         synCardsHtml += `
-          <div class="f-card shield-card" data-uri="${esc(sh.uri)}">
+          <button type="button" class="f-card shield-card" data-uri="${esc(sh.uri)}">
             <div class="f-card-head">
-              <div class="f-card-title">🛡️ ${esc(sh.short_name)}</div>
+              <div class="f-card-title"><span aria-hidden="true">🛡️</span> ${esc(sh.short_name)}</div>
               <span class="f-tag amber">${esc(tr.pitfallMatch)}</span>
             </div>
             <div class="f-card-meta">${esc(sh.hazard)}</div>
-          </div>
+          </button>
         `;
       });
       synCardsHtml += `</div>`;
@@ -2877,17 +3890,25 @@
     ensureAnimationLoop();
   }
 
+  function isMobileViewport() {
+    return Boolean(window.matchMedia && window.matchMedia("(max-width: 768px)").matches);
+  }
+
   function syncSidebarVisibility() {
     const q = state.mapQuery.trim();
     if (state.sidebarUserPinned !== null) {
       state.sidebarOpen = state.sidebarUserPinned;
+    } else if (isMobileViewport()) {
+      state.sidebarOpen = false;
     } else {
       state.sidebarOpen = state.branchGroup !== "all" || Boolean(q);
     }
     const sb = $("mapSidebar");
+    const sbBackdrop = $("sidebarBackdrop");
     if (sb) {
       const wasCollapsed = sb.classList.contains("collapsed");
       sb.classList.toggle("collapsed", !state.sidebarOpen);
+      if (sbBackdrop) sbBackdrop.classList.toggle("open", state.sidebarOpen);
       if (wasCollapsed !== !state.sidebarOpen) {
         requestAnimationFrame(() => {
           resizeCosmosCanvas();
@@ -2896,7 +3917,10 @@
       }
     }
     const btn = $("dirToggleBtn");
-    if (btn) btn.classList.toggle("active", state.sidebarOpen);
+    if (btn) {
+      btn.classList.toggle("active", state.sidebarOpen);
+      btn.setAttribute("aria-expanded", state.sidebarOpen ? "true" : "false");
+    }
   }
 
   function renderMapSidebar(visibleItems, km) {
@@ -3439,6 +4463,7 @@
     $("replayWinAll").textContent = tr.replayWinAll;
     $("replaySpeedBtn").textContent = `${rp.speed}x`;
     $("replayPlayBtn").textContent = rp.playing ? "⏸" : "▶";
+    $("replayPlayBtn").setAttribute("aria-label", rp.playing ? tr.ariaReplayPause : tr.ariaReplayPlay);
 
     const sessSel = $("replaySessionSelect");
     if (sessSel) {
@@ -3462,6 +4487,22 @@
       trackWrap.style.opacity = "0.35";
       subRight.style.display = "none";
       metaRow.innerHTML = `<span style="color:var(--ink-ter)">${esc(tr.replayLoading)}</span>`;
+      updateCosmosButtonsText();
+      return;
+    }
+
+    if (rp.error) {
+      trackWrap.style.opacity = "0.28";
+      $("replayTrackFill").style.width = "0%";
+      $("replayThumb").style.left = "0%";
+      $("replayTicks").innerHTML = "";
+      subRight.style.display = "none";
+      metaRow.innerHTML = `
+        <span style="color:var(--red);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tr.replayErr(rp.error))}</span>
+        <button type="button" class="replay-pill-link" id="replayRetryBtn">${esc(tr.retryBtn)}</button>
+      `;
+      const retryBtn = $("replayRetryBtn");
+      if (retryBtn) retryBtn.addEventListener("click", () => loadReplayWindow(rp.windowMinutes, true));
       updateCosmosButtonsText();
       return;
     }
@@ -3513,12 +4554,12 @@
     const synNote = (recCnt > 0 || shCnt > 0) ? ` · ${tr.replayRecalled(recCnt, shCnt)}` : "";
     const doneTag = (!rp.playing && rp.cursor >= total - 1) ? ` · ${tr.replayDone}` : "";
     metaRow.innerHTML = `
-      <div class="replay-ev-readout" id="replayEvReadout" title="${esc(ev.uri)}">
-        <span class="replay-live-dot"></span>
+      <button type="button" class="replay-ev-readout" id="replayEvReadout" title="${esc(ev.uri)}">
+        <span class="replay-live-dot" aria-hidden="true"></span>
         <span class="replay-ev-time">${esc(fmtReplayClock(ev.ts))}</span>
         <span class="replay-ev-name">${esc(ev.short_name || ev.uri)}</span>
         <span class="replay-ev-badge">${esc(ev.session_id)}${esc(synNote)}${esc(doneTag)}</span>
-      </div>
+      </button>
     `;
     const readout = $("replayEvReadout");
     if (readout) {
@@ -3538,6 +4579,7 @@
     const rp = graphSim.replay;
     rp.windowMinutes = Number(minutes);
     rp.loading = true;
+    rp.error = "";
     rp.playing = false;
     rp.events = [];
     rp.cursor = -1;
@@ -3545,8 +4587,7 @@
     try {
       const qRoot = state.currentRoot ? `&root=${encodeURIComponent(state.currentRoot)}` : "";
       const qSess = rp.sessionFilter ? `&session=${encodeURIComponent(rp.sessionFilter)}` : "";
-      const res = await fetch(`/api/replay?minutes=${encodeURIComponent(rp.windowMinutes)}&limit=300${qRoot}${qSess}`);
-      const data = await res.json();
+      const data = await apiRequest(`/api/replay?minutes=${encodeURIComponent(rp.windowMinutes)}&limit=300${qRoot}${qSess}`);
       rp.events = Array.isArray(data.events) ? data.events : [];
       rp.sessions = Array.isArray(data.sessions) ? data.sessions : [];
       rp.totalRecorded = Number(data.total_recorded || rp.events.length);
@@ -3566,8 +4607,9 @@
         }
         ensureAnimationLoop();
       }
-    } catch (_) {
+    } catch (err) {
       rp.loading = false;
+      rp.error = err && err.message ? err.message : String(err);
     }
     renderReplayDock();
   }
@@ -5730,6 +6772,13 @@
       state.sidebarUserPinned = false;
       syncSidebarVisibility();
     });
+    const sbBackdrop = $("sidebarBackdrop");
+    if (sbBackdrop) {
+      sbBackdrop.addEventListener("click", () => {
+        state.sidebarUserPinned = false;
+        syncSidebarVisibility();
+      });
+    }
     $("repoFocusBtn").addEventListener("click", () => {
       state.repoFocus = !state.repoFocus;
       updateCosmosButtonsText();
@@ -5793,6 +6842,12 @@
     });
     $("replaySlider").addEventListener("input", (ev) => {
       scrubReplayTo(Number(ev.target.value));
+    });
+    $("replaySlider").addEventListener("focus", () => {
+      $("replayTrackWrap").classList.add("slider-focused");
+    });
+    $("replaySlider").addEventListener("blur", () => {
+      $("replayTrackWrap").classList.remove("slider-focused");
     });
     $("fitBtn").addEventListener("click", () => {
       fitGraphCamera(graphSim.nodes.length);
@@ -5873,19 +6928,25 @@
       rebuildGraphFromSnapshot(false);
     });
 
-    $("pruneBtn").addEventListener("click", async () => {
-      try {
-        const res = await fetch("/api/prune", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prune_orphans: true, root: state.currentRoot || undefined })
-        });
-        const data = await res.json();
-        if (data.stats) {
-          showToast(t().prunedToast(data.stats.pruned_synapses, data.stats.pruned_orphans, data.stats.auto_promoted || 0));
-          await loadSnapshot(false);
+    $("pruneBtn").addEventListener("click", () => {
+      const btn = $("pruneBtn");
+      armInlineConfirm(btn, {
+        confirmLabel: t().confirmPrune,
+        cancelLabel: t().cancelBtn,
+        onConfirm: async () => {
+          await runGuardedMutation(btn, async () => {
+            const data = await apiRequest("/api/prune", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ prune_orphans: true, root: state.currentRoot || undefined })
+            });
+            if (data && data.stats) {
+              showToast(t().prunedToast(data.stats.pruned_synapses, data.stats.pruned_orphans, data.stats.auto_promoted || 0));
+              await loadSnapshot(false);
+            }
+          });
         }
-      } catch (_) {}
+      });
     });
   }
 
@@ -5971,40 +7032,50 @@
     }
     $("promoBox").innerHTML = promoHtml;
     $("promoBox").querySelectorAll(".promote-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", () => {
         const item = promos[Number(btn.dataset.pidx)];
         if (!item) return;
-        await fetch("/api/promote", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            root: state.currentRoot || undefined,
-            source_uri: item.source_uri,
-            target_uri: item.target_uri
-          })
+        runGuardedMutation(btn, async () => {
+          await apiRequest("/api/promote", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              root: state.currentRoot || undefined,
+              source_uri: item.source_uri,
+              target_uri: item.target_uri
+            })
+          });
+          showToast(t().promotedToast);
+          await loadSnapshot(false);
         });
-        showToast(t().promotedToast);
-        await loadSnapshot(false);
       });
     });
     $("promoBox").querySelectorAll(".undo-auto-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", () => {
         const item = autoPromos[Number(btn.dataset.apidx)];
         if (!item) return;
-        await fetch("/api/disconnect", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            root: state.currentRoot || undefined,
-            source_uri: item.source_uri,
-            target_uri: item.target_uri,
-            kind: "explicit",
-            bidirectional: true,
-            reason: "Undid auto-promotion in Organon UI"
-          })
+        armInlineConfirm(btn, {
+          confirmLabel: t().confirmUndo,
+          cancelLabel: t().cancelBtn,
+          onConfirm: async () => {
+            await runGuardedMutation(btn, async () => {
+              await apiRequest("/api/disconnect", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  root: state.currentRoot || undefined,
+                  source_uri: item.source_uri,
+                  target_uri: item.target_uri,
+                  kind: "explicit",
+                  bidirectional: true,
+                  reason: "Undid auto-promotion in Organon UI"
+                })
+              });
+              showToast(t().undonePromoteToast);
+              await loadSnapshot(false);
+            });
+          }
         });
-        showToast(t().undonePromoteToast);
-        await loadSnapshot(false);
       });
     });
 
@@ -6034,43 +7105,46 @@
       ${unguardedList.length === 0
         ? (gCnt > 0 ? `<div class="promo-meta">${esc(tr.allGuarded)}</div>` : "")
         : unguardedList.slice(0, 6).map((item, idx) => `
-            <div class="retro-alert-row" data-ruri="${esc(item.uri)}">
-              <span class="warn-dot">!</span>
-              <span style="overflow:hidden;text-overflow:ellipsis;"><strong>${esc(item.uri.replace(/^doc:\/\/(mount\/[^/]+\/|docs\/|Docs\/)?/, ""))}</strong> — ${esc(tr.missingGate)}</span>
+            <div class="retro-alert-row">
+              <button type="button" class="retro-row-trigger" data-ruri="${esc(item.uri)}">
+                <span class="warn-dot" aria-hidden="true">!</span>
+                <span style="overflow:hidden;text-overflow:ellipsis;"><strong>${esc(item.uri.replace(/^doc:\/\/(mount\/[^/]+\/|docs\/|Docs\/)?/, ""))}</strong> — ${esc(tr.missingGate)}</span>
+              </button>
               <span class="retro-actions">
-                <button class="retro-mini-btn retro-bind-btn" data-ridx="${idx}">${esc(tr.bindAntibodyBtn)}</button>
-                <button class="retro-mini-btn retro-copy-btn" data-ridx="${idx}">${esc(tr.copyFixBtn)}</button>
+                <button type="button" class="retro-mini-btn retro-bind-btn" data-ridx="${idx}">${esc(tr.bindAntibodyBtn)}</button>
+                <button type="button" class="retro-mini-btn retro-copy-btn" data-ridx="${idx}">${esc(tr.copyFixBtn)}</button>
               </span>
             </div>
           `).join("")
       }
     `;
-    $("retroCard").querySelectorAll(".retro-alert-row").forEach((row) => {
-      row.addEventListener("click", (ev) => {
-        if (ev.target.closest(".retro-mini-btn")) return;
-        openDrawer(row.dataset.ruri);
+    $("retroCard").querySelectorAll(".retro-row-trigger").forEach((trigger) => {
+      trigger.addEventListener("click", () => {
+        openDrawer(trigger.dataset.ruri);
       });
     });
     $("retroCard").querySelectorAll(".retro-bind-btn").forEach((btn) => {
-      btn.addEventListener("click", async (ev) => {
+      btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         const item = unguardedList[Number(btn.dataset.ridx)];
         if (!item) return;
         const primaryRule = (state.snapshot?.knowledge_map?.columns?.rules?.[0]?.uri) || (state.snapshot?.knowledge_map?.columns?.docs?.[0]?.uri) || "rule://AGENTS.md";
         const primaryGate = (dist.governance.reflex_gates || [])[0] || "";
-        await fetch("/api/antibody", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            root: state.currentRoot || undefined,
-            source_uri: primaryRule,
-            target_uri: item.uri,
-            hazard: item.title || item.uri,
-            guard: primaryGate
-          })
+        runGuardedMutation(btn, async () => {
+          await apiRequest("/api/antibody", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              root: state.currentRoot || undefined,
+              source_uri: primaryRule,
+              target_uri: item.uri,
+              hazard: item.title || item.uri,
+              guard: primaryGate
+            })
+          });
+          showToast(t().antibodyToast);
+          await loadSnapshot(false);
         });
-        showToast(t().antibodyToast);
-        await loadSnapshot(false);
       });
     });
     $("retroCard").querySelectorAll(".retro-copy-btn").forEach((btn) => {
@@ -6078,9 +7152,16 @@
         ev.stopPropagation();
         const item = unguardedList[Number(btn.dataset.ridx)];
         if (!item) return;
-        const promptTxt = `请阅读复盘 ${item.uri}，为其中根因补充一个自动化 0-Token 门禁检查或单元测试，并在复盘文档中标注 Guard 字段。`;
-        try { await navigator.clipboard.writeText(promptTxt); } catch (_) {}
-        showToast(t().copiedFixToast);
+        const promptTxt = t().retroFixPrompt(item.uri);
+        try {
+          if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+            throw new Error("Clipboard API unavailable");
+          }
+          await navigator.clipboard.writeText(promptTxt);
+          showToast(t().copiedFixToast);
+        } catch (_) {
+          showToast(t().clipboardErr, "error");
+        }
       });
     });
 
@@ -6141,21 +7222,29 @@
       });
     });
     $("antibodiesCard").querySelectorAll(".ab-unbind-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", () => {
         const ab = antibodies[Number(btn.dataset.abidx)];
         if (!ab) return;
-        await fetch("/api/disconnect", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            root: state.currentRoot || undefined,
-            source_uri: ab.source_uri,
-            target_uri: ab.target_uri,
-            kind: "antibody"
-          })
+        armInlineConfirm(btn, {
+          confirmLabel: t().confirmUnbind,
+          cancelLabel: t().cancelBtn,
+          onConfirm: async () => {
+            await runGuardedMutation(btn, async () => {
+              await apiRequest("/api/disconnect", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  root: state.currentRoot || undefined,
+                  source_uri: ab.source_uri,
+                  target_uri: ab.target_uri,
+                  kind: "antibody"
+                })
+              });
+              showToast(t().unboundToast);
+              await loadSnapshot(false);
+            });
+          }
         });
-        showToast(t().unboundToast);
-        await loadSnapshot(false);
       });
     });
 
@@ -6182,25 +7271,27 @@
       }
     `;
     $("amhCard").querySelectorAll(".amh-bind-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", () => {
         const item = amhCorr[Number(btn.dataset.amhidx)];
         if (!item) return;
         const primaryRule = (state.snapshot?.knowledge_map?.columns?.rules?.[0]?.uri) || "rule://global/GEMINI.md";
         const rawIdx = btn.dataset.amhidx || "0";
         const targetUri = item.uri || `memory://amh/${item.id || rawIdx}`;
         const hazardTxt = String(item.text || item.summary || item.content || "AMH distilled correction").slice(0, 140);
-        await fetch("/api/antibody", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            root: state.currentRoot || undefined,
-            source_uri: primaryRule,
-            target_uri: targetUri,
-            hazard: hazardTxt
-          })
+        runGuardedMutation(btn, async () => {
+          await apiRequest("/api/antibody", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              root: state.currentRoot || undefined,
+              source_uri: primaryRule,
+              target_uri: targetUri,
+              hazard: hazardTxt
+            })
+          });
+          showToast(t().antibodyToast);
+          await loadSnapshot(false);
         });
-        showToast(t().antibodyToast);
-        await loadSnapshot(false);
       });
     });
   }
@@ -6267,15 +7358,18 @@
       return;
     }
     _snapshotInFlight = true;
+    if (!_loadedOnce) {
+      $("savingsText").textContent = t().loadingSnapshot;
+    }
     const reqRoot = state.currentRoot;
     try {
       const qRoot = reqRoot ? `?root=${encodeURIComponent(reqRoot)}` : "";
-      const res = await fetch(`/api/snapshot${qRoot}`);
-      const snap = await res.json();
+      const snap = await apiRequest(`/api/snapshot${qRoot}`);
       if (reqRoot !== state.currentRoot) {
         _snapshotPending = true;
         return;
       }
+      hideStatusBanner();
       const isFirst = !_loadedOnce;
       _loadedOnce = true;
       state.snapshot = snap;
@@ -6306,7 +7400,13 @@
           });
         }
       }
-    } catch (_) {
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      if (!_loadedOnce) $("savingsText").textContent = "--";
+      showStatusBanner(t().snapshotErr(msg), {
+        isError: true,
+        onRetry: () => loadSnapshot(true)
+      });
     } finally {
       _snapshotInFlight = false;
       if (_snapshotPending && !document.hidden) {
@@ -6318,14 +7418,24 @@
     }
   }
 
+  let _sseSource = null;
   function connectSSE() {
+    if (_sseSource) {
+      try { _sseSource.close(); } catch (_) {}
+      _sseSource = null;
+    }
     const es = new EventSource("/api/events");
-    es.onopen = () => $("sseDot").classList.remove("offline");
-    es.onerror = () => $("sseDot").classList.add("offline");
+    _sseSource = es;
+    es.onopen = () => setSseStatus(true, true);
+    es.onerror = () => setSseStatus(false, true);
     es.addEventListener("update", () => {
       scheduleSnapshotRefresh(true, 350);
     });
   }
+  $("sseReconnectBtn").addEventListener("click", () => {
+    connectSSE();
+    loadSnapshot(true);
+  });
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && _snapshotPending) {
@@ -6360,7 +7470,9 @@
     if (graphSim.replay.open) loadReplayWindow(graphSim.replay.windowMinutes, false);
   });
 
+  syncHtmlLang();
   applyTheme();
+  renderHeader();
   resizeCosmosCanvas();
   setMapDim(state.mapDim, false);
   bindCosmosInteractions();
