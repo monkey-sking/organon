@@ -27,7 +27,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import __version__
 from .amh_bridge import amh_bridge_status, amh_list_corrections, amh_record
@@ -721,8 +721,66 @@ def build_replay_timeline(
     }
 
 
+_UI_WORKSPACES_LOCK = threading.Lock()
+_UI_WORKSPACES_MAX = 32
+
+
+def _ui_allowed_roots_path(home: pathlib.Path) -> pathlib.Path:
+    return home / ".config" / "organon" / "ui_workspaces.json"
+
+
+def _load_registered_ui_workspaces(home: pathlib.Path) -> List[pathlib.Path]:
+    path = _ui_allowed_roots_path(home)
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    out: List[pathlib.Path] = []
+    seen: Set[str] = set()
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        try:
+            rp = pathlib.Path(item).expanduser().resolve()
+        except (OSError, ValueError):
+            continue
+        sp = str(rp)
+        if rp == rp.parent or sp in seen or not rp.is_dir():
+            continue
+        seen.add(sp)
+        out.append(rp)
+    return out
+
+
+def register_ui_workspace(
+    root: str | pathlib.Path,
+    *,
+    home: Optional[pathlib.Path] = None,
+) -> pathlib.Path:
+    """Persist a CLI-opened workspace root to the local UI allowlist."""
+    resolved = OrganonTree.resolve_root(root)
+    eff_home = (home or pathlib.Path.home()).resolve()
+    path = _ui_allowed_roots_path(eff_home)
+    with _UI_WORKSPACES_LOCK:
+        existing = _load_registered_ui_workspaces(eff_home)
+        ordered = [resolved] + [p for p in existing if p != resolved]
+        trimmed = [str(p) for p in ordered[:_UI_WORKSPACES_MAX]]
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = path.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(trimmed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp_path.replace(path)
+        except OSError:
+            pass
+    return resolved
+
+
 def list_known_workspaces(tree: OrganonTree, default_root: pathlib.Path) -> List[Dict[str, str]]:
-    """Return selectable repository roots (current root + recent telemetry roots)."""
+    """Return selectable repository roots (current root + CLI-registered + recent telemetry roots)."""
     seen: Set[str] = set()
     out: List[Dict[str, str]] = []
     excluded_sys_dirs = {"/tmp", "/private/tmp", "/var", "/private/var"}
@@ -744,6 +802,8 @@ def list_known_workspaces(tree: OrganonTree, default_root: pathlib.Path) -> List
         out.append({"root": sp, "name": label})
 
     _add(default_root)
+    for reg_root in _load_registered_ui_workspaces(home_resolved):
+        _add(reg_root)
     try:
         syn = tree.synapses_for_root(default_root)
         for ev in syn.recent_telemetry_events(limit=200):
@@ -1359,13 +1419,18 @@ class OrganonUIHTTPServer(ThreadingHTTPServer):
         tree: OrganonTree,
         default_root: pathlib.Path,
         bind_and_activate: bool = True,
+        allowed_roots: Optional[Iterable[str | pathlib.Path]] = None,
     ) -> None:
         self.tree = tree
-        self.default_root = default_root
+        self.default_root = default_root.resolve()
+        self.allowed_roots: Set[pathlib.Path] = {self.default_root}
+        if allowed_roots is not None:
+            for extra in allowed_roots:
+                self.register_allowed_root(extra)
         self.started_at = time.time()
         self.last_activity_at = self.started_at
         self._bound_tcp = False
-        syn = tree.synapses_for_root(default_root)
+        syn = tree.synapses_for_root(self.default_root)
         self.broadcaster = _SSEBroadcaster(syn.db_path)
         if bind_and_activate:
             try:
@@ -1383,6 +1448,23 @@ class OrganonUIHTTPServer(ThreadingHTTPServer):
         else:
             self.server_address = server_address
             self.RequestHandlerClass = _OrganonUIHandler
+
+    def register_allowed_root(self, root: str | pathlib.Path) -> pathlib.Path:
+        resolved = self.tree.resolve_root(root)
+        self.allowed_roots.add(resolved)
+        return resolved
+
+    def is_root_allowed(self, candidate: pathlib.Path) -> bool:
+        try:
+            resolved = candidate.resolve()
+        except (OSError, ValueError):
+            return False
+        if resolved == self.default_root or resolved in self.allowed_roots:
+            return True
+        if resolved in _load_registered_ui_workspaces(_effective_home(self.tree)):
+            return True
+        known = list_known_workspaces(self.tree, self.default_root)
+        return str(resolved) in {w["root"] for w in known}
 
     def dispatch_socket(self, conn_sock: socket.socket) -> None:
         try:
@@ -1420,6 +1502,102 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(out_bytes)
 
+    def _bound_port(self) -> int:
+        return int(getattr(self.server, "server_port", self.server.server_address[1]))
+
+    def _is_valid_loopback_host(self, raw_host: str) -> bool:
+        value = raw_host.strip().lower()
+        if not value:
+            return False
+        port_str: Optional[str] = None
+        if value.startswith("["):
+            end_bracket = value.find("]")
+            if end_bracket == -1:
+                return False
+            host_part = value[: end_bracket + 1]
+            rest = value[end_bracket + 1 :]
+            if rest:
+                if not rest.startswith(":"):
+                    return False
+                port_str = rest[1:]
+        elif ":" in value:
+            parts = value.split(":")
+            if len(parts) != 2:
+                return False
+            host_part, port_str = parts[0], parts[1]
+        else:
+            host_part = value
+
+        if host_part not in ("127.0.0.1", "localhost", "[::1]"):
+            return False
+        if port_str is not None and not port_str.isdigit():
+            return False
+
+        bound_port = self._bound_port()
+        if bound_port in (0, 80):
+            return port_str is None or port_str == "80"
+        return port_str == str(bound_port)
+
+    def _is_valid_origin(self, raw_origin: str) -> bool:
+        origin = raw_origin.strip()
+        if not origin:
+            return False
+        try:
+            parsed = urllib.parse.urlsplit(origin)
+        except ValueError:
+            return False
+        if parsed.scheme.lower() != "http":
+            return False
+        if parsed.path or parsed.query or parsed.fragment:
+            return False
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        return self._is_valid_loopback_host(parsed.netloc)
+
+    def _check_request_guards(self, *, require_json: bool = False) -> bool:
+        host_header = self.headers.get("Host")
+        if host_header is None or not self._is_valid_loopback_host(str(host_header)):
+            self._send_json({"error": "Forbidden: invalid Host header"}, status=HTTPStatus.FORBIDDEN)
+            return False
+
+        origin_header = self.headers.get("Origin")
+        if origin_header is not None and not self._is_valid_origin(str(origin_header)):
+            self._send_json({"error": "Forbidden: cross-origin request"}, status=HTTPStatus.FORBIDDEN)
+            return False
+
+        fetch_site = self.headers.get("Sec-Fetch-Site")
+        if fetch_site is not None and str(fetch_site).strip().lower() not in ("same-origin", "none"):
+            self._send_json({"error": "Forbidden: cross-site request"}, status=HTTPStatus.FORBIDDEN)
+            return False
+
+        if require_json:
+            raw_ct = str(self.headers.get("Content-Type") or "")
+            media_type = raw_ct.split(";", 1)[0].strip().lower()
+            if media_type != "application/json":
+                self._send_json(
+                    {"error": "Unsupported Media Type: Content-Type must be application/json"},
+                    status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                )
+                return False
+
+        return True
+
+    def _resolve_allowed_root(self, root_param: Any) -> Optional[pathlib.Path]:
+        if root_param is None or root_param == "":
+            return self.server.default_root
+        if not isinstance(root_param, str):
+            self._send_json({"error": "Forbidden: invalid workspace root"}, status=HTTPStatus.FORBIDDEN)
+            return None
+        try:
+            candidate = self.server.tree.resolve_root(root_param)
+        except (OSError, ValueError):
+            self._send_json({"error": "Forbidden: invalid workspace root"}, status=HTTPStatus.FORBIDDEN)
+            return None
+        if not self.server.is_root_allowed(candidate):
+            self._send_json({"error": "Forbidden: workspace root not in allowlist"}, status=HTTPStatus.FORBIDDEN)
+            return None
+        return candidate
+
     def _read_json_body(self) -> Dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > 1024 * 1024:
@@ -1431,12 +1609,25 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return {}
 
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.server.last_activity_at = time.time()
+        if not self._check_request_guards():
+            return
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.send_header("Allow", "GET, POST, OPTIONS")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self) -> None:  # noqa: N802
         self.server.last_activity_at = time.time()
+        if not self._check_request_guards():
+            return
         parsed = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(parsed.query)
         root_param = qs.get("root", [None])[0]
-        target_root = self.server.tree.resolve_root(root_param) if root_param else self.server.default_root
+        target_root = self._resolve_allowed_root(root_param)
+        if target_root is None:
+            return
 
         if parsed.path == "/api/health":
             with _STATIC_CACHE_LOCK:
@@ -1588,10 +1779,14 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         self.server.last_activity_at = time.time()
+        if not self._check_request_guards(require_json=True):
+            return
         parsed = urllib.parse.urlparse(self.path)
         body = self._read_json_body()
         root_param = body.get("root")
-        target_root = self.server.tree.resolve_root(str(root_param)) if root_param else self.server.default_root
+        target_root = self._resolve_allowed_root(root_param)
+        if target_root is None:
+            return
         syn = self.server.tree.synapses_for_root(target_root)
 
         if parsed.path == "/api/prune":
@@ -1773,6 +1968,10 @@ def run_ui_server(
     if reuse_running and port > 0:
         running = probe_running_ui(host, port)
         if running is not None:
+            register_ui_workspace(
+                resolved_root,
+                home=_effective_home(tree) if tree is not None else None,
+            )
             target_url = _ui_url_for_root(host, port, resolved_root, running.get("default_root"))
             print(
                 f"Organon UI already running at http://{host}:{port} "
