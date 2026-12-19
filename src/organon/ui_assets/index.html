@@ -6162,7 +6162,7 @@
     // AMH Cross-AI Corrections Stream
     const amhBridge = dist.amh_bridge || {};
     const amhCorr = dist.amh_corrections || [];
-    const amhOk = Boolean(amhBridge.online || amhBridge.reachable || amhCorr.length > 0);
+    const amhOk = Boolean(amhBridge.available || amhBridge.http_ok || amhCorr.length > 0);
     $("amhCard").innerHTML = `
       <div class="panel-h-row">
         <h3 class="panel-h">${esc(tr.amhTitle(amhCorr.length))}</h3>

@@ -324,6 +324,58 @@ class SearchBatchAndStagingTestCase(unittest.TestCase):
         self.assertIn("fl-sql-1", rendered)
         self.assertIn("staged sql thought", rendered)
 
+        # Single fleeting item activation (`memory://amh/fleeting/<id>`)
+        item_node, item_rendered, _ = self.tree.activate(
+            "memory://amh/fleeting/fl-sql-1", root=self.repo, record_hebbian=False
+        )
+        self.assertIsNotNone(item_node)
+        assert item_node is not None
+        self.assertEqual(item_node.uri, "memory://amh/fleeting/fl-sql-1")
+        self.assertIn("AMH Fleeting (fl-sql-1)", item_rendered)
+        self.assertIn("staged sql thought", item_rendered)
+
+        missing_node, _, _ = self.tree.activate(
+            "memory://amh/fleeting/does-not-exist", root=self.repo, record_hebbian=False
+        )
+        self.assertIsNone(missing_node)
+
+    def test_relative_memory_uri_activation_and_traversal_rejection(self) -> None:
+        amh_dir = self.home / ".ai-memory"
+        (amh_dir / "notes").mkdir(parents=True)
+        (amh_dir / "MEMORY.md").write_text("# Shared Memory\nDurable cross-AI memory body.\n", encoding="utf-8")
+        (amh_dir / "notes" / "daily.md").write_text("# Daily Note\nCaptured retro insight.\n", encoding="utf-8")
+
+        # Valid relative URIs under AMH directory activate cleanly
+        mem_node, mem_rendered, _ = self.tree.activate("memory://MEMORY.md", root=self.repo, record_hebbian=False)
+        self.assertIsNotNone(mem_node)
+        assert mem_node is not None
+        self.assertEqual(mem_node.uri, "memory://MEMORY.md")
+        self.assertIn("Durable cross-AI memory body.", mem_rendered)
+
+        nested_node, nested_rendered, _ = self.tree.activate(
+            "memory://notes/daily.md", root=self.repo, record_hebbian=False
+        )
+        self.assertIsNotNone(nested_node)
+        assert nested_node is not None
+        self.assertEqual(nested_node.uri, "memory://notes/daily.md")
+        self.assertIn("Captured retro insight.", nested_rendered)
+
+        # Path traversal via `..`, absolute path, and escaping symlinks must return None
+        secret_file = self.base / "outside-secret.md"
+        secret_file.write_text("TOP SECRET\n", encoding="utf-8")
+        escape_link = amh_dir / "escape.md"
+        escape_link.symlink_to(secret_file)
+
+        for bad_uri in (
+            "memory://../outside-secret.md",
+            "memory://notes/../../outside-secret.md",
+            "memory://escape.md",
+            f"memory://{secret_file}",
+            "memory://nonexistent.md",
+        ):
+            bad_node, _, _ = self.tree.activate(bad_uri, root=self.repo, record_hebbian=False)
+            self.assertIsNone(bad_node, f"Expected traversal/invalid URI to be rejected: {bad_uri}")
+
     def test_cli_search_mode_and_batch_activate(self) -> None:
         buf = io.StringIO()
         with redirect_stdout(buf):
