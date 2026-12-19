@@ -2322,9 +2322,12 @@
   const t = () => I18N[state.lang] || I18N.zh;
 
   function esc(str) {
-    const d = document.createElement("div");
-    d.textContent = str == null ? "" : String(str);
-    return d.innerHTML;
+    return (str == null ? "" : String(str))
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function showToast(msg) {
