@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import sqlite3
 import tempfile
@@ -10,16 +11,23 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List
+from unittest import mock
 
 from organon.amh_bridge import (
+    _bootstrap_path,
+    _fts_db_path,
     amh_ingested_native_paths,
     amh_list_corrections,
     amh_record,
     amh_search,
     format_amh_results,
+    resolve_amh_dir,
 )
 from organon.distill import analyze_distillation
+from organon.hosts import default_host_targets
 from organon.providers.memory import MemoryProvider
+from organon.slim import audit_bloat
+from organon.tap import infer_uri_from_hook_event
 from organon.tree import OrganonTree
 
 
@@ -226,6 +234,75 @@ class AmhBridgeTests(unittest.TestCase):
             data = analyze_distillation(tree, root=repo)
             self.assertEqual(data["amh_bridge"]["mode"], "sqlite-ro")  # type: ignore[index]
             self.assertEqual(len(data["amh_corrections"]), 1)  # type: ignore[arg-type]
+
+    def test_resolve_amh_dir_env_override_and_synthetic_home_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            custom_amh = base / "custom-amh"
+            custom_amh.mkdir()
+            (custom_amh / "BOOTSTRAP.md").write_text("# Custom Bootstrap\n", encoding="utf-8")
+            (custom_amh / "MEMORY.md").write_text("# Custom Full Memory\n" + ("x" * 200), encoding="utf-8")
+            note_file = custom_amh / "notes" / "alpha.md"
+            note_file.parent.mkdir(parents=True)
+            note_file.write_text("# Alpha Note\n", encoding="utf-8")
+
+            fake_home = base / "synthetic-home"
+            fake_home.mkdir()
+            repo = base / "repo"
+            repo.mkdir()
+
+            with mock.patch.dict(os.environ, {"AI_MEMORY_DIR": str(custom_amh)}, clear=False):
+                # Default home=None and real Path.home() honor AI_MEMORY_DIR
+                self.assertEqual(resolve_amh_dir(), custom_amh)
+                self.assertEqual(resolve_amh_dir(pathlib.Path.home()), custom_amh)
+                self.assertEqual(_fts_db_path(), custom_amh / "search-index.db")
+                self.assertEqual(_bootstrap_path(), custom_amh / "BOOTSTRAP.md")
+                self.assertEqual(MemoryProvider()._bootstrap_path(), custom_amh / "BOOTSTRAP.md")
+
+                # Callers route through resolve_amh_dir()
+                codex_target = next(t for t in default_host_targets() if t.name == "codex-app")
+                self.assertEqual(codex_target.path, custom_amh / "tools" / "codex-app-shared-memory.md")
+
+                inferred = infer_uri_from_hook_event(
+                    {"tool_name": "Read", "tool_input": {"file_path": str(note_file)}, "cwd": str(repo)}
+                )
+                self.assertIsNotNone(inferred)
+                assert inferred is not None
+                self.assertEqual(inferred[0], "memory://notes/alpha.md")
+
+                inferred_boot = infer_uri_from_hook_event(
+                    {
+                        "tool_name": "Read",
+                        "tool_input": {"file_path": str(custom_amh / "BOOTSTRAP.md")},
+                        "cwd": str(repo),
+                    }
+                )
+                self.assertIsNotNone(inferred_boot)
+                assert inferred_boot is not None
+                self.assertEqual(inferred_boot[0], "memory://bootstrap")
+
+                # Synthetic home stays isolated from host AI_MEMORY_DIR
+                self.assertEqual(resolve_amh_dir(fake_home), fake_home / ".ai-memory")
+                self.assertEqual(_fts_db_path(fake_home), fake_home / ".ai-memory" / "search-index.db")
+                self.assertEqual(_bootstrap_path(fake_home), fake_home / ".ai-memory" / "BOOTSTRAP.md")
+                self.assertEqual(
+                    MemoryProvider(home=fake_home)._bootstrap_path(),
+                    fake_home / ".ai-memory" / "BOOTSTRAP.md",
+                )
+                codex_iso = next(t for t in default_host_targets(fake_home) if t.name == "codex-app")
+                self.assertEqual(codex_iso.path, fake_home / ".ai-memory" / "tools" / "codex-app-shared-memory.md")
+
+                # audit_bloat honors AI_MEMORY_DIR for default home and isolates synthetic home
+                bloat_env = audit_bloat(root=repo)
+                self.assertGreater(bloat_env["memory"]["full_memory_bytes"], 200)
+                self.assertGreater(bloat_env["memory"]["bootstrap_bytes"], 0)
+
+                bloat_iso = audit_bloat(root=repo, home=fake_home)
+                self.assertEqual(bloat_iso["memory"]["full_memory_bytes"], 0)
+                self.assertEqual(bloat_iso["memory"]["bootstrap_bytes"], 0)
+
+            with mock.patch.dict(os.environ, {"AI_MEMORY_DIR": "~/expanded-amh"}, clear=False):
+                self.assertEqual(resolve_amh_dir(), pathlib.Path.home() / "expanded-amh")
 
 
 if __name__ == "__main__":

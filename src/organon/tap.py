@@ -16,6 +16,7 @@ import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
+from .amh_bridge import resolve_amh_dir
 from .mounts import load_mounts
 from .synapse import SynapseGraph
 
@@ -183,10 +184,14 @@ def infer_uri_from_hook_event(
                 if sk_name and not sk_name.startswith("."):
                     return f"skill://{sk_name}", f"{sk_name}/{rp.name}", str(cwd or "")
 
-        # Shared AI Memory (~/.ai-memory/...)
-        ai_mem_dir = home_dir / ".ai-memory"
+        # Shared AI Memory (~/.ai-memory/... or $AI_MEMORY_DIR/...)
+        ai_mem_dir = resolve_amh_dir(home)
         try:
-            rel_mem = rp.relative_to(ai_mem_dir).as_posix()
+            ai_mem_dir_resolved = ai_mem_dir.resolve()
+        except OSError:
+            ai_mem_dir_resolved = ai_mem_dir
+        try:
+            rel_mem = rp.relative_to(ai_mem_dir_resolved).as_posix()
             if rel_mem == "BOOTSTRAP.md":
                 return "memory://bootstrap", rp.name, str(cwd or "")
             return f"memory://{rel_mem}", rp.name, str(cwd or "")

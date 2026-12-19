@@ -13,6 +13,7 @@ from ..amh_bridge import (
     format_amh_results,
     is_amh_active,
     resolve_amh_bin,
+    resolve_amh_dir,
 )
 from ..models import LeafNode
 from ..mounts import load_mounts, mounts_for_branch, walk_markdown_files
@@ -65,7 +66,7 @@ class MemoryProvider:
         return self.home or pathlib.Path.home()
 
     def _bootstrap_path(self) -> pathlib.Path:
-        return self._home() / ".ai-memory" / "BOOTSTRAP.md"
+        return resolve_amh_dir(self.home) / "BOOTSTRAP.md"
 
     def _discover_memory_files(
         self, root: Optional[pathlib.Path] = None
@@ -389,6 +390,30 @@ class MemoryProvider:
             )
             return node, "\n".join(lines)
 
+        if target.startswith("amh/fleeting/"):
+            fid = target[len("amh/fleeting/") :].strip()
+            if not fid:
+                return None
+            fl = amh_list_fleeting(limit=50, home=self.home)
+            for it in fl["items"]:
+                if it.get("id") == fid:
+                    meta = [f"kind={it['kind']}"]
+                    if it.get("project"):
+                        meta.append(f"project={it['project']}")
+                    if it.get("source"):
+                        meta.append(f"source={it['source']}")
+                    if it.get("ts"):
+                        meta.append(it["ts"][:19])
+                    node = LeafNode(
+                        uri=f"memory://{target}",
+                        branch=self.branch,
+                        title=f"AMH Fleeting: {fid}",
+                        summary=it["summary"],
+                    )
+                    meta_line = f"Metadata: {', '.join(meta)}\n\n" if meta else ""
+                    return node, f"# AMH Fleeting ({fid})\n{meta_line}{it['summary']}"
+            return None
+
         if target.startswith("search/"):
             q = target[len("search/") :]
             res = amh_search(q, entity_type="memory", limit=8, home=self.home)
@@ -415,4 +440,36 @@ class MemoryProvider:
             )
             return node, format_amh_results(res, f"AMH Cross-AI Conversation Recall: {q}")
 
-        return None
+        rel = target.strip()
+        if not rel or rel.startswith("/"):
+            return None
+        amh_base = resolve_amh_dir(self.home)
+        try:
+            resolved_base = amh_base.resolve()
+            resolved_target = (amh_base / rel).resolve()
+        except OSError:
+            return None
+        if not resolved_target.is_relative_to(resolved_base) or not resolved_target.is_file():
+            return None
+        try:
+            lines = resolved_target.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return None
+        total = len(lines)
+        s_ln = min(max(1, total), rel_offset)
+        e_ln = min(total, s_ln + MAX_MEMORY_LINES - 1)
+        clipped = "\n".join(lines[s_ln - 1 : e_ln]) if total > 0 else ""
+        if e_ln < total:
+            clipped += f"\n\n... [truncated after {MAX_MEMORY_LINES} lines — pass offset={e_ln + 1} to read L{e_ln + 1}-L{total}]"
+        rel_posix = resolved_target.relative_to(resolved_base).as_posix()
+        preview = " ".join(ln.strip() for ln in lines[:8] if ln.strip())[:160]
+        node = LeafNode(
+            uri=f"memory://{rel_posix}",
+            branch=self.branch,
+            title=resolved_target.name,
+            summary=(preview or resolved_target.name)[:180],
+            path=str(resolved_target),
+            start_line=1,
+            end_line=max(1, total),
+        )
+        return node, f"# AI Memory File: {rel_posix}\nPath: {resolved_target}\n\n{clipped}"
