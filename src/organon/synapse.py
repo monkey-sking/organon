@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import math
@@ -11,6 +12,7 @@ import pathlib
 import re
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -331,6 +333,40 @@ def extract_innate_synapses(
     return idx.extract(leaf_uri, content, source_tags=source_tags)
 
 
+_LOCK_RETRY_ATTEMPTS = 5
+_LOCK_RETRY_BASE_DELAY = 0.05
+
+
+def _is_transient_lock_error(exc: BaseException) -> bool:
+    """Return True if `exc` is a transient SQLite lock/busy OperationalError."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+def _is_readonly_or_permission_error(exc: BaseException) -> bool:
+    """Return True if `exc` indicates a read-only filesystem or permission failure."""
+    if isinstance(exc, PermissionError):
+        return True
+    if isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM):
+        return True
+    if isinstance(exc, sqlite3.OperationalError):
+        if _is_transient_lock_error(exc):
+            return False
+        msg = str(exc).lower()
+        return any(
+            token in msg
+            for token in (
+                "readonly",
+                "read-only",
+                "unable to open database file",
+                "permission denied",
+            )
+        )
+    return False
+
+
 class SynapseGraph:
     """Persistent SQLite lateral synapse store with sandbox-safe fallback, WAL & telemetry."""
 
@@ -343,35 +379,62 @@ class SynapseGraph:
     def _fallback_path(self) -> pathlib.Path:
         return pathlib.Path(tempfile.gettempdir()) / "organon-synapses.db"
 
-    def _switch_to_fallback(self) -> None:
+    def _switch_to_fallback(self, reason: str = "") -> None:
         if self.fallback_used:
             return
+        old_path = self.db_path
         fb = self._fallback_path()
         fb.parent.mkdir(parents=True, exist_ok=True)
-        if self.db_path.is_file() and not fb.exists():
+        if old_path.is_file() and not fb.exists():
             try:
-                shutil.copy2(self.db_path, fb)
+                shutil.copy2(old_path, fb)
             except OSError:
                 pass
         self.db_path = fb
         self.fallback_used = True
+        detail = f" ({reason})" if reason else ""
+        print(
+            f"[organon] warning: primary synapse DB '{old_path}' is not writable{detail}; "
+            f"falling back to '{fb}'",
+            file=sys.stderr,
+        )
+
+    def _init_schema_once(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.db_path.is_file() and self.db_path.stat().st_size > 0:
+            with self._connect() as conn:
+                ver_row = conn.execute("PRAGMA user_version").fetchone()
+                if ver_row is not None and int(ver_row[0]) >= SCHEMA_VERSION:
+                    return
+                self._create_tables(conn)
+                return
+        with self._connect() as conn:
+            self._create_tables(conn)
 
     def _init_schema_with_fallback(self) -> None:
-        try:
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            if self.db_path.is_file() and self.db_path.stat().st_size > 0:
-                with self._connect() as conn:
-                    ver_row = conn.execute("PRAGMA user_version").fetchone()
-                    if ver_row is not None and int(ver_row[0]) >= SCHEMA_VERSION:
-                        return
-                    self._create_tables(conn)
-                    return
-            with self._connect() as conn:
-                self._create_tables(conn)
-        except (sqlite3.OperationalError, PermissionError, OSError):
-            self._switch_to_fallback()
-            with self._connect() as conn:
-                self._create_tables(conn)
+        for attempt in range(_LOCK_RETRY_ATTEMPTS):
+            try:
+                self._init_schema_once()
+                return
+            except Exception as exc:
+                if _is_transient_lock_error(exc):
+                    if attempt + 1 < _LOCK_RETRY_ATTEMPTS:
+                        time.sleep(_LOCK_RETRY_BASE_DELAY * (2 ** attempt))
+                        continue
+                    raise
+                if _is_readonly_or_permission_error(exc):
+                    self._switch_to_fallback(reason=str(exc))
+                    for fb_attempt in range(_LOCK_RETRY_ATTEMPTS):
+                        try:
+                            with self._connect() as conn:
+                                self._create_tables(conn)
+                            return
+                        except sqlite3.OperationalError as fb_exc:
+                            if _is_transient_lock_error(fb_exc) and fb_attempt + 1 < _LOCK_RETRY_ATTEMPTS:
+                                time.sleep(_LOCK_RETRY_BASE_DELAY * (2 ** fb_attempt))
+                                continue
+                            raise
+                raise
 
     def _create_tables(self, conn: sqlite3.Connection) -> None:
         try:
@@ -471,16 +534,27 @@ class SynapseGraph:
         except sqlite3.OperationalError:
             pass
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.execute("PRAGMA busy_timeout=5000")
-            conn.execute("PRAGMA temp_store=MEMORY")
-        except sqlite3.OperationalError:
-            pass
-        return conn
+            try:
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute("PRAGMA temp_store=MEMORY")
+            except sqlite3.OperationalError:
+                pass
+            yield conn
+            conn.commit()
+        except BaseException:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
 
     @contextlib.contextmanager
     def read_session(self) -> Iterator[sqlite3.Connection]:
@@ -489,13 +563,12 @@ class SynapseGraph:
         if existing is not None:
             yield existing
             return
-        conn = self._connect()
-        self._read_local.conn = conn
-        try:
-            yield conn
-        finally:
-            self._read_local.conn = None
-            conn.close()
+        with self._connect() as conn:
+            self._read_local.conn = conn
+            try:
+                yield conn
+            finally:
+                self._read_local.conn = None
 
     @contextlib.contextmanager
     def _read_conn(self) -> Iterator[sqlite3.Connection]:
@@ -503,21 +576,20 @@ class SynapseGraph:
         if existing is not None:
             yield existing
             return
-        conn = self._connect()
-        try:
+        with self._connect() as conn:
             yield conn
-        finally:
-            conn.close()
 
     def _run_write(self, fn) -> object:
-        try:
-            with self._connect() as conn:
-                return fn(conn)
-        except (sqlite3.OperationalError, PermissionError, OSError):
-            self._switch_to_fallback()
-            with self._connect() as conn:
-                self._create_tables(conn)
-                return fn(conn)
+        for attempt in range(_LOCK_RETRY_ATTEMPTS):
+            try:
+                with self._connect() as conn:
+                    return fn(conn)
+            except sqlite3.OperationalError as exc:
+                if _is_transient_lock_error(exc) and attempt + 1 < _LOCK_RETRY_ATTEMPTS:
+                    time.sleep(_LOCK_RETRY_BASE_DELAY * (2 ** attempt))
+                    continue
+                raise
+        raise sqlite3.OperationalError("database is locked")
 
     def count_edges(self) -> int:
         try:

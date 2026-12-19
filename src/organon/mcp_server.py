@@ -144,6 +144,7 @@ def build_optional_proxy(
     with_proxy: Optional[bool] = None,
     proxy_config: Optional[str] = None,
     home: Optional[pathlib.Path] = None,
+    synapses: Optional[Any] = None,
 ) -> Optional[MetaServer]:
     """Create an embedded MetaServer (`mcp_tools` & `mcp_call`) when enabled or auto-detected."""
     if with_proxy is False:
@@ -181,7 +182,7 @@ def build_optional_proxy(
         specs, resolved = load_config(candidate)
     except ConfigError:
         return None
-    return MetaServer(specs, reload=lambda: load_config(resolved))
+    return MetaServer(specs, reload=lambda: load_config(resolved), synapses=synapses)
 
 
 def handle_rpc_request(
@@ -196,7 +197,10 @@ def handle_rpc_request(
     if req_id is None:
         return None
 
-    params = req.get("params") or {}
+    raw_params = req.get("params")
+    if raw_params is not None and not isinstance(raw_params, dict):
+        raise TypeError("'params' must be a JSON object")
+    params = raw_params or {}
 
     if method == "initialize":
         requested_ver = params.get("protocolVersion")
@@ -222,7 +226,10 @@ def handle_rpc_request(
 
     if method == "tools/call":
         tool_name = params.get("name")
-        args = params.get("arguments") or {}
+        raw_args = params.get("arguments")
+        if raw_args is not None and not isinstance(raw_args, dict):
+            raise TypeError("'arguments' must be a JSON object")
+        args = raw_args or {}
         root = args.get("root")
 
         if proxy is not None and tool_name == "mcp_tools":
@@ -391,7 +398,12 @@ def serve_stdio(
     proxy_config: Optional[str] = None,
 ) -> None:
     engine = tree or OrganonTree()
-    proxy = build_optional_proxy(with_proxy=with_proxy, proxy_config=proxy_config, home=engine.home)
+    proxy = build_optional_proxy(
+        with_proxy=with_proxy,
+        proxy_config=proxy_config,
+        home=engine.home,
+        synapses=engine.synapses,
+    )
     try:
         while True:
             line = sys.stdin.readline()
@@ -406,10 +418,37 @@ def serve_stdio(
                 continue
             if not isinstance(req, dict):
                 continue
-            resp = handle_rpc_request(req, engine, proxy=proxy)
+            req_id = req.get("id")
+            try:
+                resp = handle_rpc_request(req, engine, proxy=proxy)
+            except (ValueError, TypeError) as exc:
+                print(f"[organon] invalid params: {exc}", file=sys.stderr)
+                resp = (
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32602, "message": f"Invalid params: {exc}"},
+                    }
+                    if req_id is not None
+                    else None
+                )
+            except Exception as exc:
+                print(f"[organon] internal error: {exc}", file=sys.stderr)
+                resp = (
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32603, "message": f"Internal error: {exc}"},
+                    }
+                    if req_id is not None
+                    else None
+                )
             if resp is not None:
-                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
+                try:
+                    sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                    sys.stdout.flush()
+                except BrokenPipeError:
+                    break
     finally:
         if proxy is not None:
             proxy.close()
