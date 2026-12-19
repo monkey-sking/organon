@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from .models import SynapseEdge
 from .mounts import load_mounts, walk_markdown_files
@@ -93,6 +93,33 @@ def is_retro_document(rel_posix: str, file_path: pathlib.Path, text: str = "", f
     return False
 
 
+def _read_retro_if_matching(
+    rel_posix: str,
+    file_path: pathlib.Path,
+    force_retro: bool = False,
+) -> Optional[str]:
+    """Check path/dir/force before opening; otherwise inspect <=1,024 header bytes before full read."""
+    if is_retro_document(rel_posix, file_path, text="", force_retro=force_retro):
+        try:
+            return file_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    try:
+        with file_path.open("rb") as f:
+            head_bytes = f.read(1024)
+    except OSError:
+        return None
+    header = head_bytes.decode("utf-8", errors="replace")
+    if not header.startswith("---"):
+        return None
+    if not is_retro_document(rel_posix, file_path, text=header, force_retro=False):
+        return None
+    try:
+        return file_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
 def iter_retro_candidates(
     root: Optional[pathlib.Path],
     home: Optional[pathlib.Path] = None,
@@ -124,12 +151,9 @@ def iter_retro_candidates(
                 key = (st.st_dev, st.st_ino)
                 if key in seen_inodes:
                     continue
-                try:
-                    text = fp.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
                 full_rel = f"{dir_prefix}/{sub_rel}"
-                if not is_retro_document(full_rel, fp, text=text, force_retro=is_top_retro_dir):
+                text = _read_retro_if_matching(full_rel, fp, force_retro=is_top_retro_dir)
+                if text is None:
                     continue
                 seen_inodes.add(key)
                 found.append((f"doc://{full_rel}", fp, text))
@@ -158,11 +182,8 @@ def iter_retro_candidates(
             key = (st.st_dev, st.st_ino)
             if key in seen_inodes:
                 continue
-            try:
-                text = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if not is_retro_document(sub_rel, fp, text=text, force_retro=force_retro):
+            text = _read_retro_if_matching(sub_rel, fp, force_retro=force_retro)
+            if text is None:
                 continue
             seen_inodes.add(key)
             found.append((f"doc://mount/{m.alias}/{sub_rel}", fp, text))
@@ -268,6 +289,7 @@ def scan_retro_antibodies(
     home: Optional[pathlib.Path] = None,
     mounts_path: Optional[pathlib.Path] = None,
     include_global_mounts: bool = True,
+    retro_candidates: Optional[Sequence[Tuple[str, pathlib.Path, str]]] = None,
 ) -> List[SynapseEdge]:
     """Scan active repo & mounted retro/postmortem/incident docs + .agents/antibodies.json."""
     raw_terms, cjk_chars, phrase = tokenize_query(query_text)
@@ -281,12 +303,17 @@ def scan_retro_antibodies(
     )
 
     root_resolved = root.resolve() if root is not None else None
-    for doc_uri, fp, text in iter_retro_candidates(
-        root_resolved,
-        home=home,
-        mounts_path=mounts_path,
-        include_global_mounts=include_global_mounts,
-    ):
+    candidates = (
+        retro_candidates
+        if retro_candidates is not None
+        else iter_retro_candidates(
+            root_resolved,
+            home=home,
+            mounts_path=mounts_path,
+            include_global_mounts=include_global_mounts,
+        )
+    )
+    for doc_uri, fp, text in candidates:
         title, guards, hazard = _extract_retro_summary(text, fp.stem)
         s = score_text(terms, cjk_chars, phrase, f"{doc_uri} {title}", text[:3500])
 

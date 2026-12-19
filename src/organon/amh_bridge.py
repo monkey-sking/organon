@@ -462,6 +462,7 @@ def amh_ingested_native_paths(
     *,
     home: Optional[pathlib.Path] = None,
     base_url: Optional[str] = None,
+    bootstrap_text: Optional[str] = None,
 ) -> Set[str]:
     """Return resolved file paths of native host memories already merged into AMH."""
     ingested: Set[str] = set()
@@ -474,12 +475,15 @@ def amh_ingested_native_paths(
             except OSError:
                 ingested.add(raw_path)
 
-    bp = _bootstrap_path(home)
-    if bp.is_file():
-        try:
-            _extract_paths(bp.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            pass
+    if bootstrap_text is not None:
+        _extract_paths(bootstrap_text)
+    else:
+        bp = _bootstrap_path(home)
+        if bp.is_file():
+            try:
+                _extract_paths(bp.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
 
     # Also check AMH FTS5 for `native-memory-merge` records (zero-subprocess)
     res = amh_search(

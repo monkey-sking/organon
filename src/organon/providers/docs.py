@@ -177,12 +177,9 @@ class DocsProvider:
         """Backward-compatible repo file iterator (excludes external mounts for repo-only bloat counts)."""
         return [fp for key, fp in self._iter_entries(root) if not key.startswith("mount/")]
 
-    def _split_sections_by_key(self, rel_key: str, file_path: pathlib.Path) -> List[Tuple[LeafNode, str]]:
-        try:
-            lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return []
-
+    def _split_sections_from_lines(
+        self, rel_key: str, file_path: pathlib.Path, lines: List[str]
+    ) -> List[Tuple[LeafNode, str]]:
         doc_title = file_path.stem
         headings: List[Tuple[int, int, str]] = []
         in_fence = False
@@ -238,6 +235,13 @@ class DocsProvider:
             sections.append((node, sec_text))
         return sections
 
+    def _split_sections_by_key(self, rel_key: str, file_path: pathlib.Path) -> List[Tuple[LeafNode, str]]:
+        try:
+            lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        return self._split_sections_from_lines(rel_key, file_path, lines)
+
     def _split_sections(self, root: pathlib.Path, file_path: pathlib.Path) -> List[Tuple[LeafNode, str]]:
         rel_path = file_path.relative_to(root).as_posix()
         return self._split_sections_by_key(rel_path, file_path)
@@ -261,17 +265,40 @@ class DocsProvider:
             leaves.append(LeafNode(uri=f"doc://{rel_key}", branch=self.branch, title=title, summary=rel_key, path=rel_key))
         return leaves
 
-    def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
+    def search_with_leaves(
+        self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8
+    ) -> Tuple[List[Tuple[int, LeafNode]], List[LeafNode]]:
         terms, cjk_chars, phrase = tokenize_query(query)
+        leaves: List[LeafNode] = []
         scored: List[Tuple[int, LeafNode]] = []
         for rel_key, fp in self._iter_entries(root):
-            for node, sec_text in self._split_sections_by_key(rel_key, fp):
+            title = fp.stem
+            try:
+                lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                leaves.append(
+                    LeafNode(uri=f"doc://{rel_key}", branch=self.branch, title=title, summary=rel_key, path=rel_key)
+                )
+                continue
+            for ln in lines[:25]:
+                m = HEADING_RE.match(ln)
+                if m and len(m.group(1)) == 1:
+                    title = m.group(2).strip()
+                    break
+            leaves.append(
+                LeafNode(uri=f"doc://{rel_key}", branch=self.branch, title=title, summary=rel_key, path=rel_key)
+            )
+            for node, sec_text in self._split_sections_from_lines(rel_key, fp, lines):
                 heading = node.uri.split("#", 1)[1] if "#" in node.uri else ""
                 s = score_text(terms, cjk_chars, phrase, f"{node.path} {node.title}", sec_text, heading=heading)
                 if s > 0:
                     scored.append((s, node))
         scored.sort(key=lambda item: item[0], reverse=True)
-        return scored[:limit]
+        return scored[:limit], leaves
+
+    def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
+        hits, _ = self.search_with_leaves(query, root=root, limit=limit)
+        return hits
 
     def _resolve_target_file(self, rel_key: str, root: Optional[pathlib.Path]) -> Optional[pathlib.Path]:
         if rel_key.startswith("mount/"):

@@ -193,6 +193,8 @@ class MetaServer:
         self._active: Dict[str, int] = {name: 0 for name in specs}
         self._last_used: Dict[str, float] = {}
         self._closed = False
+        self._synapse_graph: Optional[Any] = None
+        self._synapse_lock = threading.Lock()
         self._reaper_stop = threading.Event()
         self._reaper: Optional[threading.Thread] = None
 
@@ -518,6 +520,15 @@ class MetaServer:
         lines.append('Inspect one: mcp_tools server="<name>" tool="<tool>"')
         return "\n".join(lines).rstrip(), False
 
+    def _get_synapse_graph(self) -> Any:
+        if self._synapse_graph is None:
+            with self._synapse_lock:
+                if self._synapse_graph is None:
+                    from ..synapse import SynapseGraph
+
+                    self._synapse_graph = SynapseGraph()
+        return self._synapse_graph
+
     def tool_mcp_call_result(self, args: Dict[str, Any]) -> Dict[str, Any]:
         name = args.get("server")
         tool = args.get("tool")
@@ -558,14 +569,11 @@ class MetaServer:
         if not is_err:
             bytes_read, lines_read, media_note = _measure_call_tool_result(call_result)
             try:
-                from ..synapse import SynapseGraph
-
-                syn = SynapseGraph()
-                syn.record_activation("mcp-proxy", f"mcp://{name}")
-                syn.record_telemetry_event(
+                syn = self._get_synapse_graph()
+                syn.record_activation_and_telemetry(
+                    "mcp-proxy",
+                    f"mcp://{name}",
                     kind="activate",
-                    session_id="mcp-proxy",
-                    uri=f"mcp://{name}",
                     bytes_read=bytes_read,
                     lines_read=lines_read,
                     payload={
