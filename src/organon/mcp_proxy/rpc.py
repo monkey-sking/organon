@@ -179,8 +179,13 @@ class StdioTransport:
         if stdin is None or self.process.poll() is not None:
             raise UpstreamError(f"{self.name} exited (code {self.process.poll()})")
         with self._write_lock:
-            stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
-            stdin.flush()
+            try:
+                stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                stdin.flush()
+            except (BrokenPipeError, OSError, ValueError) as exc:
+                raise UpstreamError(
+                    f"{self.name} write failed (code {self.process.poll()}): {exc}"
+                ) from None
 
     def request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         self._send(payload)
