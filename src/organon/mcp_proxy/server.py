@@ -178,6 +178,7 @@ class MetaServer:
         self,
         specs: Dict[str, ServerSpec],
         reload: Optional[Callable[[], Tuple[Dict[str, ServerSpec], str]]] = None,
+        synapses: Optional[Any] = None,
     ) -> None:
         self.specs = specs
         # Optional re-read of the config file. The server list is otherwise fixed
@@ -185,6 +186,8 @@ class MetaServer:
         # without this a name can leave the file while the process keeps the old
         # list (2026-11-13: three retries against a server that had just gone).
         self._reload = reload
+        self._synapses = synapses
+        self._synapses_lock = threading.Lock()
         self._sessions: Dict[str, Session] = {}
         self._tools: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
         self._state_lock = threading.RLock()
@@ -193,8 +196,6 @@ class MetaServer:
         self._active: Dict[str, int] = {name: 0 for name in specs}
         self._last_used: Dict[str, float] = {}
         self._closed = False
-        self._synapse_graph: Optional[Any] = None
-        self._synapse_lock = threading.Lock()
         self._reaper_stop = threading.Event()
         self._reaper: Optional[threading.Thread] = None
 
@@ -521,13 +522,13 @@ class MetaServer:
         return "\n".join(lines).rstrip(), False
 
     def _get_synapse_graph(self) -> Any:
-        if self._synapse_graph is None:
-            with self._synapse_lock:
-                if self._synapse_graph is None:
+        if self._synapses is None:
+            with self._synapses_lock:
+                if self._synapses is None:
                     from ..synapse import SynapseGraph
 
-                    self._synapse_graph = SynapseGraph()
-        return self._synapse_graph
+                    self._synapses = SynapseGraph()
+        return self._synapses
 
     def tool_mcp_call_result(self, args: Dict[str, Any]) -> Dict[str, Any]:
         name = args.get("server")
@@ -758,9 +759,15 @@ class MetaServer:
         if method == "tools/list":
             return self._result(request_id, {"tools": self.tools_spec()})
         if method == "tools/call":
-            params = request.get("params") or {}
+            raw_params = request.get("params")
+            if raw_params is not None and not isinstance(raw_params, dict):
+                raise TypeError("'params' must be a JSON object")
+            params = raw_params or {}
             name = params.get("name")
-            args = params.get("arguments") or {}
+            raw_args = params.get("arguments")
+            if raw_args is not None and not isinstance(raw_args, dict):
+                raise TypeError("'arguments' must be a JSON object")
+            args = raw_args or {}
             if name == "mcp_tools":
                 text, is_error = self.tool_mcp_tools(args)
                 return self._result(
@@ -806,8 +813,9 @@ def serve(
     specs: Dict[str, ServerSpec],
     stream: Any = None,
     reload: Optional[Callable[[], Tuple[Dict[str, ServerSpec], str]]] = None,
+    synapses: Optional[Any] = None,
 ) -> int:
-    server = MetaServer(specs, reload=reload)
+    server = MetaServer(specs, reload=reload, synapses=synapses)
     source = stream or sys.stdin
     try:
         for line in source:
@@ -820,10 +828,29 @@ def serve(
                 continue
             if not isinstance(request, dict):
                 continue
-            response = server.handle(request)
+            request_id = request.get("id")
+            try:
+                response = server.handle(request)
+            except (ValueError, TypeError) as exc:
+                print(f"[mcp-meta] invalid params: {exc}", file=sys.stderr)
+                response = (
+                    server._error(request_id, -32602, f"Invalid params: {exc}")
+                    if request_id is not None
+                    else None
+                )
+            except Exception as exc:
+                print(f"[mcp-meta] internal error: {exc}", file=sys.stderr)
+                response = (
+                    server._error(request_id, -32603, f"Internal error: {exc}")
+                    if request_id is not None
+                    else None
+                )
             if response is not None:
-                sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
+                try:
+                    sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+                    sys.stdout.flush()
+                except BrokenPipeError:
+                    break
     finally:
         server.close()
     return 0

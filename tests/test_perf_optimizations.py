@@ -267,10 +267,11 @@ class PerfOptimizationsTestCase(unittest.TestCase):
             orig_connect = syn._connect
             open_conns: List[sqlite3.Connection] = []
 
-            def counting_connect() -> sqlite3.Connection:
-                c = orig_connect()
-                open_conns.append(c)
-                return c
+            @contextmanager
+            def counting_connect():
+                with orig_connect() as c:
+                    open_conns.append(c)
+                    yield c
 
             with mock.patch.object(syn, "_connect", side_effect=counting_connect):
                 snap = build_ui_snapshot(tree, root=root)
