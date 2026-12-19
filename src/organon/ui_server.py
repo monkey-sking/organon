@@ -1770,7 +1770,7 @@ def run_ui_server(
     resolved_root = OrganonTree.resolve_root(root)
     host = "127.0.0.1"
 
-    if reuse_running and port > 0:
+    if reuse_running and 0 < port <= 65535:
         running = probe_running_ui(host, port)
         if running is not None:
             target_url = _ui_url_for_root(host, port, resolved_root, running.get("default_root"))
@@ -1786,10 +1786,11 @@ def run_ui_server(
 
     engine = tree or OrganonTree()
 
-    chosen_port = port if strict_port else _pick_bind_port(host, port)
+    chosen_port = port
     try:
+        chosen_port = port if strict_port else _pick_bind_port(host, port)
         srv = OrganonUIHTTPServer((host, chosen_port), engine, resolved_root)
-    except OSError as exc:
+    except (OSError, OverflowError, ValueError) as exc:
         print(f"Error: failed to bind Organon UI on {host}:{chosen_port}: {exc}", file=sys.stderr)
         return 1
 
