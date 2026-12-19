@@ -38,6 +38,7 @@ from .roles import AutonomyPolicy, RoleProfile, _auto_detect_reflex_gates, load_
 from .synapse import (
     AUTO_PROMOTE_MIN_COACTIVATIONS,
     AUTO_PROMOTE_MIN_SESSIONS,
+    InnateSynapseIndex,
     extract_innate_synapses,
     is_auto_promote_excluded,
 )
@@ -220,6 +221,8 @@ def _build_static_root_data(tree: OrganonTree, r: pathlib.Path, fs_sig: Tuple[An
                 "reason": reason[:140],
             }
 
+    innate_index = InnateSynapseIndex.from_leaves(leaves)
+
     doc_prov = tree.providers.get("doc")
     sampled = 0
     if doc_prov is not None and hasattr(doc_prov, "_iter_entries"):
@@ -232,7 +235,7 @@ def _build_static_root_data(tree: OrganonTree, r: pathlib.Path, fs_sig: Tuple[An
                 content = fp.read_text(encoding="utf-8", errors="replace")[:3500]
             except OSError:
                 continue
-            for ie in extract_innate_synapses(src_uri, content, leaves):
+            for ie in extract_innate_synapses(src_uri, content, leaves, index=innate_index):
                 _add_innate(src_uri, ie.target_uri, "innate", ie.weight, ie.reason)
             for ab in retro_candidates[:40]:
                 ab_uri, _, ab_txt = ab
@@ -246,7 +249,7 @@ def _build_static_root_data(tree: OrganonTree, r: pathlib.Path, fs_sig: Tuple[An
                 content = fp.read_text(encoding="utf-8", errors="replace")[:3500]
             except OSError:
                 continue
-            for ie in extract_innate_synapses(rnode.uri, content, leaves):
+            for ie in extract_innate_synapses(rnode.uri, content, leaves, index=innate_index):
                 _add_innate(rnode.uri, ie.target_uri, "innate", ie.weight, ie.reason)
 
     skill_sampled = 0
@@ -263,7 +266,7 @@ def _build_static_root_data(tree: OrganonTree, r: pathlib.Path, fs_sig: Tuple[An
             content = sp.read_text(encoding="utf-8", errors="replace")[:2500]
         except OSError:
             continue
-        for ie in extract_innate_synapses(lf.uri, content, leaves):
+        for ie in extract_innate_synapses(lf.uri, content, leaves, index=innate_index):
             _add_innate(lf.uri, ie.target_uri, "innate", ie.weight, ie.reason)
 
     r_resolved = r.resolve()
@@ -421,6 +424,7 @@ def build_flow_for_uri(
     mode: str = "inspect",
     event_row: Optional[Dict[str, Any]] = None,
     reflex_gates: Optional[List[str]] = None,
+    activation_result: Optional[Tuple[Optional[LeafNode], str, List[Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     if reflex_gates is None:
         reflex_gates = _auto_detect_reflex_gates(root, "verifier")
@@ -451,7 +455,10 @@ def build_flow_for_uri(
                 pass
     else:
         ev_kind = mode
-        node, rendered, edges = tree.activate(uri, root=root, record_hebbian=False)
+        if activation_result is not None:
+            node, rendered, edges = activation_result
+        else:
+            node, rendered, edges = tree.activate(uri, root=root, record_hebbian=False)
         if node is None:
             return None
         src_uri = node.uri
@@ -622,19 +629,26 @@ def build_replay_timeline(
     clamped_minutes = max(0.0, min(float(minutes), 60.0 * 24.0 * 30.0))
     session_filter = session.strip().lower()
 
-    if clamped_minutes > 0:
-        since_ts = now_ts - clamped_minutes * 60.0
-        telem_rows = syn.telemetry_events_since(since_ts=since_ts, kind="activate", limit=clamped_limit)
-        act_rows = syn.activations_since(since_ts=since_ts, limit=clamped_limit)
-    else:
-        since_ts = 0.0
-        recent = [
-            ev
-            for ev in syn.recent_telemetry_events(limit=clamped_limit)
-            if ev.get("kind") == "activate"
-        ]
-        telem_rows = sorted(recent, key=lambda e: (float(e.get("ts") or 0.0), int(e.get("id") or 0)))
-        act_rows = syn.activations_since(since_ts=0.0, limit=clamped_limit)
+    with syn.read_session():
+        if clamped_minutes > 0:
+            since_ts = now_ts - clamped_minutes * 60.0
+            telem_rows = syn.telemetry_events_since(since_ts=since_ts, kind="activate", limit=clamped_limit)
+            act_rows = syn.activations_since(since_ts=since_ts, limit=clamped_limit)
+            all_telem_cnt = len(
+                [ev for ev in syn.recent_telemetry_events(limit=clamped_limit) if ev.get("kind") == "activate"]
+            )
+            all_act_cnt = len(syn.activations_since(since_ts=0.0, limit=clamped_limit))
+        else:
+            since_ts = 0.0
+            recent = [
+                ev
+                for ev in syn.recent_telemetry_events(limit=clamped_limit)
+                if ev.get("kind") == "activate"
+            ]
+            telem_rows = sorted(recent, key=lambda e: (float(e.get("ts") or 0.0), int(e.get("id") or 0)))
+            act_rows = syn.activations_since(since_ts=0.0, limit=clamped_limit)
+            all_telem_cnt = len(telem_rows)
+            all_act_cnt = len(act_rows)
 
     # Merge raw activations not already represented by a richer telemetry_event (within 2s)
     rows: List[Dict[str, Any]] = list(telem_rows)
@@ -703,10 +717,6 @@ def build_replay_timeline(
         )
 
     span_seconds = round(events[-1]["ts"] - events[0]["ts"], 2) if len(events) >= 2 else 0.0
-    all_telem_cnt = len(
-        [ev for ev in syn.recent_telemetry_events(limit=clamped_limit) if ev.get("kind") == "activate"]
-    )
-    all_act_cnt = len(syn.activations_since(since_ts=0.0, limit=clamped_limit))
     total_all_recorded = max(all_telem_cnt, all_act_cnt, len(events))
     return {
         "window_minutes": clamped_minutes,
@@ -819,237 +829,241 @@ def build_ui_snapshot(
             "reason": ie["reason"],
         }
 
-    stored_edges = syn.all_stored_edges()
-    active_antibodies: List[Dict[str, Any]] = []
-    seen_ab_pairs: Set[Tuple[str, str]] = set()
-    for row in stored_edges:
-        if row["kind"] == "antibody":
-            src_u = str(row["source_uri"])
-            dst_u = str(row["target_uri"])
-            if (src_u, dst_u) not in seen_ab_pairs:
-                seen_ab_pairs.add((src_u, dst_u))
-                hz, gds = _parse_antibody_reason(str(row.get("reason") or ""))
-                active_antibodies.append(
-                    {
-                        "id": f"{src_u}->{dst_u}",
-                        "source_uri": src_u,
-                        "target_uri": dst_u,
-                        "source_short": _short_uri_label(src_u),
-                        "target_short": _short_uri_label(dst_u),
-                        "hazard": hz,
-                        "guards": gds,
-                        "reason": str(row.get("reason") or ""),
-                        "weight": round(float(row.get("weight") or 1.3), 3),
-                    }
-                )
-        _merge_edge(
-            row["source_uri"],
-            row["target_uri"],
-            row["kind"],
-            row["weight"],
-            row["coactivations"],
-            row["days_left"],
-            row["reason"],
-            distinct_sessions=int(row.get("distinct_sessions") or 0),
-            auto_promoted=bool(row.get("auto_promoted")),
-        )
+    with syn.read_session():
+        stored_edges = syn.all_stored_edges()
+        recent_telem_80 = syn.recent_telemetry_events(limit=80)
+        recent_act_rows = syn.activations_since(since_ts=0.0, limit=80)
+        promo_edges = syn.top_hebbian_edges(min_coactivations=2, limit=6)
+        if not promo_edges:
+            promo_edges = syn.top_hebbian_edges(min_coactivations=1, limit=4)
+        recent_auto_promos = syn.recent_auto_promotions(limit=8)
 
-    edges_list = list(pair_map.values())
-
-    # Compute per-URI degree, coactivations, and decay health
-    degree_by_uri: Dict[str, int] = {}
-    max_co_by_uri: Dict[str, int] = {}
-    hebbian_days_by_uri: Dict[str, List[float]] = {}
-    has_perm_edge: Set[str] = set()
-
-    for e in edges_list:
-        for u in (e["source"], e["target"]):
-            degree_by_uri[u] = degree_by_uri.get(u, 0) + 1
-            max_co_by_uri[u] = max(max_co_by_uri.get(u, 0), int(e["coactivations"]))
-            if e["kind"] == "hebbian" and e["days_left"] is not None:
-                hebbian_days_by_uri.setdefault(u, []).append(float(e["days_left"]))
-            else:
-                has_perm_edge.add(u)
-
-    columns: Dict[str, List[Dict[str, Any]]] = {
-        "docs": [],
-        "rules": [],
-        "skills": [],
-        "shields": [],
-        "mem_mcp": [],
-    }
-    seen_card_uris: Set[str] = set()
-
-    def _card_status(u: str) -> Tuple[str, Optional[float]]:
-        deg = degree_by_uri.get(u, 0)
-        if deg == 0:
-            return "orphan", None
-        h_days = hebbian_days_by_uri.get(u)
-        if h_days and u not in has_perm_edge:
-            min_d = min(h_days)
-            if min_d <= 4.5 or max_co_by_uri.get(u, 0) <= 1 and min_d <= 8.0:
-                return "fading", min_d
-        return "active", (min(h_days) if h_days else None)
-
-    recent_telem_80 = syn.recent_telemetry_events(limit=80)
-    recent_act_uris: Set[str] = set()
-    for ev in recent_telem_80:
-        u = str(ev.get("uri") or "").split("#", 1)[0]
-        if u:
-            recent_act_uris.add(u)
-    for ar in syn.activations_since(since_ts=0.0, limit=80):
-        u = str(ar.get("uri") or "").split("#", 1)[0]
-        if u:
-            recent_act_uris.add(u)
-
-    for r_uri, r_info in retro_map.items():
-        seen_card_uris.add(r_uri)
-        st, d_left = _card_status(r_uri)
-        eff_status = "active" if st == "orphan" and r_info["guards"] else st
-        is_mount_retro = r_uri.startswith("doc://mount/")
-        columns["shields"].append(
-            {
-                "uri": r_uri,
-                "short_name": r_info["short_name"],
-                "title": r_info["title"],
-                "subtitle": r_info["hazard"][:100],
-                "branch": "shield",
-                "status": eff_status,
-                "days_left": d_left,
-                "degree": degree_by_uri.get(r_uri, 0),
-                "coactivations": max_co_by_uri.get(r_uri, 0),
-                "guards": r_info["guards"],
-                "mtime": r_info["mtime"],
-                "scope": "mount" if is_mount_retro else "repo",
-                "repo_local": not is_mount_retro,
-                "recently_active": r_uri in recent_act_uris,
-            }
-        )
-
-    for lf in leaves:
-        if lf.uri in seen_card_uris:
-            continue
-        seen_card_uris.add(lf.uri)
-        st, d_left = _card_status(lf.uri)
-        col_key = (
-            "docs" if lf.branch == "doc"
-            else "rules" if lf.branch == "rule"
-            else "skills" if lf.branch == "skill"
-            else "mem_mcp"
-        )
-        scope, repo_local = static.leaf_scopes.get(lf.uri, ("global", False))
-        columns[col_key].append(
-            {
-                "uri": lf.uri,
-                "short_name": _short_uri_label(lf.uri),
-                "title": lf.title,
-                "subtitle": lf.summary[:100],
-                "branch": lf.branch,
-                "status": st,
-                "days_left": d_left,
-                "degree": degree_by_uri.get(lf.uri, 0),
-                "coactivations": max_co_by_uri.get(lf.uri, 0),
-                "guards": [],
-                "mtime": static.leaf_mtimes.get(lf.uri, 0.0),
-                "scope": scope,
-                "repo_local": repo_local,
-                "recently_active": lf.uri in recent_act_uris,
-            }
-        )
-
-    # Also ensure any persisted antibody target not in retro_map appears in shields
-    for e in edges_list:
-        if e["kind"] == "antibody":
-            for cand_u in (e["target"], e["source"]):
-                if cand_u not in seen_card_uris:
-                    seen_card_uris.add(cand_u)
-                    hz, gds = _parse_antibody_reason(e["reason"])
-                    columns["shields"].append(
+        active_antibodies: List[Dict[str, Any]] = []
+        seen_ab_pairs: Set[Tuple[str, str]] = set()
+        for row in stored_edges:
+            if row["kind"] == "antibody":
+                src_u = str(row["source_uri"])
+                dst_u = str(row["target_uri"])
+                if (src_u, dst_u) not in seen_ab_pairs:
+                    seen_ab_pairs.add((src_u, dst_u))
+                    hz, gds = _parse_antibody_reason(str(row.get("reason") or ""))
+                    active_antibodies.append(
                         {
-                            "uri": cand_u,
-                            "short_name": _short_uri_label(cand_u),
-                            "title": _short_uri_label(cand_u),
-                            "subtitle": hz[:100],
-                            "branch": "shield",
-                            "status": "active",
-                            "days_left": None,
-                            "degree": degree_by_uri.get(cand_u, 1),
-                            "coactivations": 0,
+                            "id": f"{src_u}->{dst_u}",
+                            "source_uri": src_u,
+                            "target_uri": dst_u,
+                            "source_short": _short_uri_label(src_u),
+                            "target_short": _short_uri_label(dst_u),
+                            "hazard": hz,
                             "guards": gds,
-                            "mtime": 0.0,
-                            "scope": "global",
-                            "repo_local": False,
-                            "recently_active": cand_u in recent_act_uris,
+                            "reason": str(row.get("reason") or ""),
+                            "weight": round(float(row.get("weight") or 1.3), 3),
                         }
                     )
+            _merge_edge(
+                row["source_uri"],
+                row["target_uri"],
+                row["kind"],
+                row["weight"],
+                row["coactivations"],
+                row["days_left"],
+                row["reason"],
+                distinct_sessions=int(row.get("distinct_sessions") or 0),
+                auto_promoted=bool(row.get("auto_promoted")),
+            )
 
-    for col_items in columns.values():
-        col_items.sort(key=lambda c: (-int(c["degree"]), -int(c["coactivations"]), str(c["short_name"])))
+        edges_list = list(pair_map.values())
 
-    all_cards = [c for lst in columns.values() for c in lst]
-    health_counts = {
-        "total": len(all_cards),
-        "active": sum(1 for c in all_cards if c["status"] == "active"),
-        "fading": sum(1 for c in all_cards if c["status"] == "fading"),
-        "orphan": sum(1 for c in all_cards if c["status"] == "orphan"),
-    }
+        # Compute per-URI degree, coactivations, and decay health
+        degree_by_uri: Dict[str, int] = {}
+        max_co_by_uri: Dict[str, int] = {}
+        hebbian_days_by_uri: Dict[str, List[float]] = {}
+        has_perm_edge: Set[str] = set()
 
-    # Build Live Flow from recent telemetry events (activate + recall + checkpoint), collapsing consecutive duplicates
-    recent_rows = recent_telem_80[:40]
-    live_events: List[Dict[str, Any]] = []
-    for ev in recent_rows:
-        ev_kind = str(ev.get("kind") or "")
-        if ev_kind not in ("activate", "recall", "checkpoint"):
-            continue
-        ev_uri = str(ev.get("uri") or "")
-        ev_sess = str(ev.get("session_id") or "live")
-        if (
-            live_events
-            and live_events[-1]["source"]["uri"] == ev_uri
-            and live_events[-1]["session_id"] == ev_sess
-            and live_events[-1]["event_kind"] == ev_kind
-        ):
-            live_events[-1]["repeat_count"] = int(live_events[-1].get("repeat_count") or 1) + 1
-            continue
-        flow_obj = build_flow_for_uri(
-            tree,
-            ev_uri,
-            r,
-            total_vault_bytes,
-            len(all_cards),
-            by_uri,
-            mode="live",
-            event_row=ev,
-            reflex_gates=static.reflex_gates,
-        )
-        if flow_obj is not None:
-            live_events.append(flow_obj)
-            if len(live_events) >= 30:
-                break
+        for e in edges_list:
+            for u in (e["source"], e["target"]):
+                degree_by_uri[u] = degree_by_uri.get(u, 0) + 1
+                max_co_by_uri[u] = max(max_co_by_uri.get(u, 0), int(e["coactivations"]))
+                if e["kind"] == "hebbian" and e["days_left"] is not None:
+                    hebbian_days_by_uri.setdefault(u, []).append(float(e["days_left"]))
+                else:
+                    has_perm_edge.add(u)
 
-    active_flow: Optional[Dict[str, Any]] = live_events[0] if live_events else None
-    if active_flow is None:
-        seed_candidates = columns["docs"] + columns["rules"] + columns["skills"]
-        if seed_candidates:
-            active_flow = build_flow_for_uri(
+        columns: Dict[str, List[Dict[str, Any]]] = {
+            "docs": [],
+            "rules": [],
+            "skills": [],
+            "shields": [],
+            "mem_mcp": [],
+        }
+        seen_card_uris: Set[str] = set()
+
+        def _card_status(u: str) -> Tuple[str, Optional[float]]:
+            deg = degree_by_uri.get(u, 0)
+            if deg == 0:
+                return "orphan", None
+            h_days = hebbian_days_by_uri.get(u)
+            if h_days and u not in has_perm_edge:
+                min_d = min(h_days)
+                if min_d <= 4.5 or max_co_by_uri.get(u, 0) <= 1 and min_d <= 8.0:
+                    return "fading", min_d
+            return "active", (min(h_days) if h_days else None)
+
+        recent_act_uris: Set[str] = set()
+        for ev in recent_telem_80:
+            u = str(ev.get("uri") or "").split("#", 1)[0]
+            if u:
+                recent_act_uris.add(u)
+        for ar in recent_act_rows:
+            u = str(ar.get("uri") or "").split("#", 1)[0]
+            if u:
+                recent_act_uris.add(u)
+
+        for r_uri, r_info in retro_map.items():
+            seen_card_uris.add(r_uri)
+            st, d_left = _card_status(r_uri)
+            eff_status = "active" if st == "orphan" and r_info["guards"] else st
+            is_mount_retro = r_uri.startswith("doc://mount/")
+            columns["shields"].append(
+                {
+                    "uri": r_uri,
+                    "short_name": r_info["short_name"],
+                    "title": r_info["title"],
+                    "subtitle": r_info["hazard"][:100],
+                    "branch": "shield",
+                    "status": eff_status,
+                    "days_left": d_left,
+                    "degree": degree_by_uri.get(r_uri, 0),
+                    "coactivations": max_co_by_uri.get(r_uri, 0),
+                    "guards": r_info["guards"],
+                    "mtime": r_info["mtime"],
+                    "scope": "mount" if is_mount_retro else "repo",
+                    "repo_local": not is_mount_retro,
+                    "recently_active": r_uri in recent_act_uris,
+                }
+            )
+
+        for lf in leaves:
+            if lf.uri in seen_card_uris:
+                continue
+            seen_card_uris.add(lf.uri)
+            st, d_left = _card_status(lf.uri)
+            col_key = (
+                "docs" if lf.branch == "doc"
+                else "rules" if lf.branch == "rule"
+                else "skills" if lf.branch == "skill"
+                else "mem_mcp"
+            )
+            scope, repo_local = static.leaf_scopes.get(lf.uri, ("global", False))
+            columns[col_key].append(
+                {
+                    "uri": lf.uri,
+                    "short_name": _short_uri_label(lf.uri),
+                    "title": lf.title,
+                    "subtitle": lf.summary[:100],
+                    "branch": lf.branch,
+                    "status": st,
+                    "days_left": d_left,
+                    "degree": degree_by_uri.get(lf.uri, 0),
+                    "coactivations": max_co_by_uri.get(lf.uri, 0),
+                    "guards": [],
+                    "mtime": static.leaf_mtimes.get(lf.uri, 0.0),
+                    "scope": scope,
+                    "repo_local": repo_local,
+                    "recently_active": lf.uri in recent_act_uris,
+                }
+            )
+
+        # Also ensure any persisted antibody target not in retro_map appears in shields
+        for e in edges_list:
+            if e["kind"] == "antibody":
+                for cand_u in (e["target"], e["source"]):
+                    if cand_u not in seen_card_uris:
+                        seen_card_uris.add(cand_u)
+                        hz, gds = _parse_antibody_reason(e["reason"])
+                        columns["shields"].append(
+                            {
+                                "uri": cand_u,
+                                "short_name": _short_uri_label(cand_u),
+                                "title": _short_uri_label(cand_u),
+                                "subtitle": hz[:100],
+                                "branch": "shield",
+                                "status": "active",
+                                "days_left": None,
+                                "degree": degree_by_uri.get(cand_u, 1),
+                                "coactivations": 0,
+                                "guards": gds,
+                                "mtime": 0.0,
+                                "scope": "global",
+                                "repo_local": False,
+                                "recently_active": cand_u in recent_act_uris,
+                            }
+                        )
+
+        for col_items in columns.values():
+            col_items.sort(key=lambda c: (-int(c["degree"]), -int(c["coactivations"]), str(c["short_name"])))
+
+        all_cards = [c for lst in columns.values() for c in lst]
+        health_counts = {
+            "total": len(all_cards),
+            "active": sum(1 for c in all_cards if c["status"] == "active"),
+            "fading": sum(1 for c in all_cards if c["status"] == "fading"),
+            "orphan": sum(1 for c in all_cards if c["status"] == "orphan"),
+        }
+
+        # Build Live Flow from recent telemetry events (activate + recall + checkpoint), collapsing consecutive duplicates
+        recent_rows = recent_telem_80[:40]
+        live_events: List[Dict[str, Any]] = []
+        for ev in recent_rows:
+            ev_kind = str(ev.get("kind") or "")
+            if ev_kind not in ("activate", "recall", "checkpoint"):
+                continue
+            ev_uri = str(ev.get("uri") or "")
+            ev_sess = str(ev.get("session_id") or "live")
+            if (
+                live_events
+                and live_events[-1]["source"]["uri"] == ev_uri
+                and live_events[-1]["session_id"] == ev_sess
+                and live_events[-1]["event_kind"] == ev_kind
+            ):
+                live_events[-1]["repeat_count"] = int(live_events[-1].get("repeat_count") or 1) + 1
+                continue
+            flow_obj = build_flow_for_uri(
                 tree,
-                seed_candidates[0]["uri"],
+                ev_uri,
                 r,
                 total_vault_bytes,
                 len(all_cards),
                 by_uri,
-                mode="preview",
+                mode="live",
+                event_row=ev,
                 reflex_gates=static.reflex_gates,
             )
+            if flow_obj is not None:
+                live_events.append(flow_obj)
+                if len(live_events) >= 30:
+                    break
+
+        active_flow: Optional[Dict[str, Any]] = live_events[0] if live_events else None
+        if active_flow is None:
+            seed_candidates = columns["docs"] + columns["rules"] + columns["skills"]
+            if seed_candidates:
+                active_flow = build_flow_for_uri(
+                    tree,
+                    seed_candidates[0]["uri"],
+                    r,
+                    total_vault_bytes,
+                    len(all_cards),
+                    by_uri,
+                    mode="preview",
+                    reflex_gates=static.reflex_gates,
+                )
 
     # Distill & Governance view (static retros/AMH + fresh SQLite promotions)
     guarded_retros = static.guarded_retros
     unguarded_retros = static.unguarded_retros
     amh_corr = static.amh_corrections
 
-    promo_edges = syn.top_hebbian_edges(min_coactivations=2, limit=6)
-    if not promo_edges:
-        promo_edges = syn.top_hebbian_edges(min_coactivations=1, limit=4)
     promotions = [
         {
             "source_uri": pe.source_uri,
@@ -1080,7 +1094,7 @@ def build_ui_snapshot(
             "reason": str(ap["reason"]),
             "auto_promoted_at": float(ap["auto_promoted_at"]),
         }
-        for ap in syn.recent_auto_promotions(limit=8)
+        for ap in recent_auto_promos
     ]
 
     roles = static.roles
@@ -1540,7 +1554,7 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Missing uri parameter"}, status=400)
                 return
             static = _get_static_root_data(self.server.tree, target_root)
-            node, rendered, _ = self.server.tree.activate(uri, root=target_root, record_hebbian=False)
+            node, rendered, edges = self.server.tree.activate(uri, root=target_root, record_hebbian=False)
             if node is None:
                 self._send_json({"error": rendered}, status=404)
                 return
@@ -1553,6 +1567,7 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
                 static.by_uri,
                 mode="inspect",
                 reflex_gates=static.reflex_gates,
+                activation_result=(node, rendered, edges),
             )
             self._send_json({"uri": node.uri, "title": node.title, "rendered": rendered, "flow": flow})
             return

@@ -138,15 +138,24 @@ class McpProvider:
     def list_leaves(self, root: Optional[pathlib.Path] = None) -> List[LeafNode]:
         return [pair[0] for pair in self._load_servers(root).values()]
 
-    def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
+    def search_with_leaves(
+        self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8
+    ) -> Tuple[List[Tuple[int, LeafNode]], List[LeafNode]]:
         terms, cjk_chars, phrase = tokenize_query(query)
+        servers = self._load_servers(root)
+        leaves: List[LeafNode] = []
         scored: List[Tuple[int, LeafNode]] = []
-        for node, spec in self._load_servers(root).values():
+        for node, spec in servers.values():
+            leaves.append(node)
             s = score_text(terms, cjk_chars, phrase, node.title, json.dumps(spec, ensure_ascii=False))
             if s > 0:
                 scored.append((s, node))
         scored.sort(key=lambda item: item[0], reverse=True)
-        return scored[:limit]
+        return scored[:limit], leaves
+
+    def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
+        hits, _ = self.search_with_leaves(query, root=root, limit=limit)
+        return hits
 
     def activate(self, target: str, root: Optional[pathlib.Path] = None) -> Optional[Tuple[LeafNode, str]]:
         servers = self._load_servers(root)

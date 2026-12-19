@@ -164,8 +164,10 @@ class SkillProvider:
                 by_name.setdefault(entry.name, []).append(str(sf))
         return {k: v for k, v in by_name.items() if len(v) > 1}
 
-    def _load_catalog(self, root: Optional[pathlib.Path]) -> Dict[str, Tuple[LeafNode, pathlib.Path]]:
-        catalog: Dict[str, Tuple[LeafNode, pathlib.Path]] = {}
+    def _load_catalog_with_body(
+        self, root: Optional[pathlib.Path]
+    ) -> Dict[str, Tuple[LeafNode, pathlib.Path, str, str]]:
+        catalog: Dict[str, Tuple[LeafNode, pathlib.Path, str, str]] = {}
         for d in self._dirs(root):
             if not d.is_dir():
                 continue
@@ -195,29 +197,35 @@ class SkillProvider:
                     summary=desc[:180],
                     path=str(skill_file),
                 )
-                catalog[entry.name] = (node, skill_file)
+                catalog[entry.name] = (node, skill_file, text, body)
         return catalog
 
-    def list_leaves(self, root: Optional[pathlib.Path] = None) -> List[LeafNode]:
-        return [pair[0] for pair in self._load_catalog(root).values()]
+    def _load_catalog(self, root: Optional[pathlib.Path]) -> Dict[str, Tuple[LeafNode, pathlib.Path]]:
+        return {k: (node, sf) for k, (node, sf, _, _) in self._load_catalog_with_body(root).items()}
 
-    def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
+    def list_leaves(self, root: Optional[pathlib.Path] = None) -> List[LeafNode]:
+        return [entry[0] for entry in self._load_catalog_with_body(root).values()]
+
+    def search_with_leaves(
+        self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8
+    ) -> Tuple[List[Tuple[int, LeafNode]], List[LeafNode]]:
         terms, cjk_chars, phrase = tokenize_query(query)
+        catalog = self._load_catalog_with_body(root)
+        leaves: List[LeafNode] = []
         scored: List[Tuple[int, LeafNode]] = []
-        for node, skill_file in self._load_catalog(root).values():
+        for node, _skill_file, _raw, body in catalog.values():
+            leaves.append(node)
             s_head = score_text(terms, cjk_chars, phrase, node.title, node.summary)
-            s_body = 0
-            try:
-                raw = skill_file.read_text(encoding="utf-8", errors="replace")
-                _, body = parse_frontmatter(raw)
-                s_body = score_text(terms, cjk_chars, phrase, "", body[:3000])
-            except OSError:
-                pass
+            s_body = score_text(terms, cjk_chars, phrase, "", body[:3000])
             s = s_head + (s_body // 3 if s_body > 0 else 0)
             if s > 0:
                 scored.append((s, node))
         scored.sort(key=lambda item: item[0], reverse=True)
-        return scored[:limit]
+        return scored[:limit], leaves
+
+    def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
+        hits, _ = self.search_with_leaves(query, root=root, limit=limit)
+        return hits
 
     def activate(
         self,
@@ -225,12 +233,12 @@ class SkillProvider:
         root: Optional[pathlib.Path] = None,
         offset: int = 1,
     ) -> Optional[Tuple[LeafNode, str]]:
-        catalog = self._load_catalog(root)
+        catalog = self._load_catalog_with_body(root)
         item = catalog.get(target)
         if not item:
             return None
-        node, skill_file = item
-        lines = skill_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        node, skill_file, raw_text, _body = item
+        lines = raw_text.splitlines()
         total = len(lines)
         s_ln = max(1, min(max(1, total), int(offset)))
         e_ln = min(total, s_ln + MAX_SKILL_LINES - 1)

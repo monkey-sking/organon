@@ -8,7 +8,7 @@ import re
 import time
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from .immune import scan_retro_antibodies
+from .immune import iter_retro_candidates, scan_retro_antibodies
 from .models import LeafNode, SynapseEdge
 from .mounts import load_mounts
 from .providers import (
@@ -18,7 +18,7 @@ from .providers import (
     RulesProvider,
     SkillProvider,
 )
-from .synapse import SynapseGraph, is_ephemeral_probe_path, probe_db_path
+from .synapse import InnateSynapseIndex, SynapseGraph, is_ephemeral_probe_path, probe_db_path
 
 GLOBAL_DETERMINISTIC_PREFIXES = (
     "skill://",
@@ -180,14 +180,20 @@ class OrganonTree:
         has_filters = bool(req_tags or norm_prefix or since_days is not None)
         fetch_limit = max(limit * 4, 32) if has_filters else limit * 2
 
-        targets = (
-            [self.providers[branch]]
+        target_items = (
+            [(branch, self.providers[branch])]
             if branch and branch in self.providers
-            else list(self.providers.values())
+            else list(self.providers.items())
         )
         by_uri: Dict[str, Tuple[int, LeafNode]] = {}
-        for prov in targets:
-            for sc, lf in prov.search(query, root=r, limit=fetch_limit):  # type: ignore[attr-defined]
+        discovered_leaves_by_branch: Dict[str, List[LeafNode]] = {}
+        for br_name, prov in target_items:
+            if hasattr(prov, "search_with_leaves"):
+                hits, br_leaves = prov.search_with_leaves(query, root=r, limit=fetch_limit)  # type: ignore[attr-defined]
+                discovered_leaves_by_branch[br_name] = br_leaves
+            else:
+                hits = prov.search(query, root=r, limit=fetch_limit)  # type: ignore[attr-defined]
+            for sc, lf in hits:
                 prev = by_uri.get(lf.uri)
                 if prev is None or sc > prev[0]:
                     by_uri[lf.uri] = (sc, lf)
@@ -195,7 +201,12 @@ class OrganonTree:
         # Blend zero-dependency SQLite FTS5 BM25 scores (supports English + CJK bigrams)
         try:
             syn = self.synapses_for_root(r)
-            known = self.all_known_leaves(r)
+            known: List[LeafNode] = []
+            for br_name, prov in self.providers.items():
+                if br_name in discovered_leaves_by_branch:
+                    known.extend(discovered_leaves_by_branch[br_name])
+                else:
+                    known.extend(prov.list_leaves(r))  # type: ignore[attr-defined]
             syn.sync_fts_leaves(known)
             fts_scores = syn.search_fts(query, branch=branch, limit=fetch_limit)
             known_map = {lf.uri: lf for lf in known}
@@ -309,6 +320,9 @@ class OrganonTree:
         top_k_synapses: int = 5,
         offset: int = 1,
         _include_footer: bool = True,
+        _known_leaves: Optional[Sequence[LeafNode]] = None,
+        _innate_index: Optional[InnateSynapseIndex] = None,
+        _retro_candidates: Optional[Sequence[Tuple[str, pathlib.Path, str]]] = None,
     ) -> Tuple[Optional[LeafNode], str, List[SynapseEdge]]:
         if "://" not in uri:
             return None, f"Error: invalid Organon URI '{uri}' (expected <branch>://<target>).", []
@@ -333,13 +347,14 @@ class OrganonTree:
         if record_hebbian:
             syn.record_activation(session_id, canonical_uri)
 
-        known = self.all_known_leaves(r)
+        known = _known_leaves if _known_leaves is not None else self.all_known_leaves(r)
         all_edges = syn.spread(
             canonical_uri,
             content=payload,
             known_leaves=known,
             source_tags=node.tags,
             top_k=top_k_synapses + 3,
+            innate_index=_innate_index,
         )
         assoc_edges = [e for e in all_edges if e.kind != "antibody"][:top_k_synapses]
 
@@ -353,6 +368,7 @@ class OrganonTree:
             home=self.home,
             mounts_path=self.mounts_path,
             include_global_mounts=self.include_global_mounts,
+            retro_candidates=_retro_candidates,
         ):
             if ab.target_uri != canonical_uri and ab.target_uri not in antibody_map:
                 antibody_map[ab.target_uri] = ab
@@ -461,16 +477,29 @@ class OrganonTree:
         merged_assoc: Dict[str, SynapseEdge] = {}
         merged_ab: Dict[str, SynapseEdge] = {}
 
+        r = self.resolve_root(root)
+        known_leaves = self.all_known_leaves(r)
+        innate_index = InnateSynapseIndex.from_leaves(known_leaves)
+        retro_candidates = iter_retro_candidates(
+            r,
+            home=self.home,
+            mounts_path=self.mounts_path,
+            include_global_mounts=self.include_global_mounts,
+        )
+
         total = len(batch)
         for idx, u in enumerate(batch, start=1):
             node, body, edges = self.activate(
                 u,
-                root=root,
+                root=r,
                 session_id=session_id,
                 record_hebbian=record_hebbian,
                 top_k_synapses=top_k_synapses,
                 offset=offset,
                 _include_footer=False,
+                _known_leaves=known_leaves,
+                _innate_index=innate_index,
+                _retro_candidates=retro_candidates,
             )
             if node is not None:
                 nodes.append(node)

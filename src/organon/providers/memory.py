@@ -67,12 +67,14 @@ class MemoryProvider:
     def _bootstrap_path(self) -> pathlib.Path:
         return self._home() / ".ai-memory" / "BOOTSTRAP.md"
 
-    def _discover_memory_files(
-        self, root: Optional[pathlib.Path] = None
-    ) -> Dict[str, Tuple[LeafNode, pathlib.Path, Optional[str]]]:
-        """Discover standalone host memory files + mounted memory folders/files."""
+    def _discover_memory_files_with_text(
+        self,
+        root: Optional[pathlib.Path] = None,
+        bootstrap_text: Optional[str] = None,
+    ) -> Dict[str, Tuple[LeafNode, pathlib.Path, Optional[str], str]]:
+        """Discover standalone host memory files + mounted memory folders/files, retaining read text."""
         h = self._home()
-        items: Dict[str, Tuple[LeafNode, pathlib.Path, Optional[str]]] = {}
+        items: Dict[str, Tuple[LeafNode, pathlib.Path, Optional[str], str]] = {}
         candidates: List[Tuple[str, pathlib.Path, Optional[str]]] = []
 
         claude_projects = h / ".claude" / "projects"
@@ -107,7 +109,11 @@ class MemoryProvider:
                     candidates.append((f"host/codex/{cfp.name}", cfp, None))
                     break
 
-        ingested_paths = amh_ingested_native_paths(home=self.home) if amh_present else set()
+        ingested_paths = (
+            amh_ingested_native_paths(home=self.home, bootstrap_text=bootstrap_text)
+            if amh_present
+            else set()
+        )
 
         mem_mounts = mounts_for_branch(
             load_mounts(
@@ -137,9 +143,10 @@ class MemoryProvider:
                 if resolved_fp in ingested_paths:
                     continue
             try:
-                lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+                raw_text = fp.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
+            lines = raw_text.splitlines()
             preview = " ".join(ln.strip() for ln in lines[:8] if ln.strip())[:160]
             scope_prefix = ""
             if proj_slug is not None and root is not None:
@@ -156,12 +163,22 @@ class MemoryProvider:
                 start_line=1,
                 end_line=max(1, len(lines)),
             )
-            items[key] = (node, fp, proj_slug)
+            items[key] = (node, fp, proj_slug, raw_text)
         return items
+
+    def _discover_memory_files(
+        self, root: Optional[pathlib.Path] = None
+    ) -> Dict[str, Tuple[LeafNode, pathlib.Path, Optional[str]]]:
+        """Discover standalone host memory files + mounted memory folders/files."""
+        return {
+            k: (node, fp, proj_slug)
+            for k, (node, fp, proj_slug, _raw) in self._discover_memory_files_with_text(root=root).items()
+        }
 
     def list_leaves(self, root: Optional[pathlib.Path] = None) -> List[LeafNode]:
         leaves: List[LeafNode] = []
         bp = self._bootstrap_path()
+        bp_text: Optional[str] = None
         if bp.is_file():
             leaves.append(
                 LeafNode(
@@ -173,7 +190,8 @@ class MemoryProvider:
                 )
             )
             try:
-                for idx, line in enumerate(bp.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                bp_text = bp.read_text(encoding="utf-8", errors="replace")
+                for idx, line in enumerate(bp_text.splitlines(), start=1):
                     if line.startswith("- ["):
                         leaves.append(
                             LeafNode(
@@ -207,20 +225,46 @@ class MemoryProvider:
                 )
             )
 
-        for node, _, _ in self._discover_memory_files(root=root).values():
+        for node, _, _, _ in self._discover_memory_files_with_text(root=root, bootstrap_text=bp_text).values():
             leaves.append(node)
         return leaves
 
-    def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
+    def search_with_leaves(
+        self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8
+    ) -> Tuple[List[Tuple[int, LeafNode]], List[LeafNode]]:
         terms, cjk_chars, phrase = tokenize_query(query)
+        leaves: List[LeafNode] = []
         scored: List[Tuple[int, LeafNode]] = []
         bp = self._bootstrap_path()
+        bp_text: Optional[str] = None
         if bp.is_file():
+            leaves.append(
+                LeafNode(
+                    uri="memory://bootstrap",
+                    branch=self.branch,
+                    title="AI Memory Hub Bootstrap",
+                    summary="Compact cross-AI startup essentials (~5 KB)",
+                    path=str(bp),
+                )
+            )
             try:
-                bp_lines = bp.read_text(encoding="utf-8", errors="replace").splitlines()
+                bp_text = bp.read_text(encoding="utf-8", errors="replace")
+                bp_lines = bp_text.splitlines()
             except OSError:
                 bp_lines = []
             for idx, line in enumerate(bp_lines, start=1):
+                if line.startswith("- ["):
+                    leaves.append(
+                        LeafNode(
+                            uri=f"memory://bootstrap#L{idx}",
+                            branch=self.branch,
+                            title=line[:72],
+                            summary=line[:180],
+                            path=str(bp),
+                            start_line=idx,
+                            end_line=idx,
+                        )
+                    )
                 if not line.strip():
                     continue
                 s = score_text(terms, cjk_chars, phrase, "bootstrap", line)
@@ -240,11 +284,29 @@ class MemoryProvider:
                         )
                     )
 
-        for node, fp, proj_slug in self._discover_memory_files(root=root).values():
-            try:
-                body = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
+        amh_active = is_amh_active(home=self.home)
+        if amh_active:
+            leaves.append(
+                LeafNode(
+                    uri="memory://amh/corrections",
+                    branch=self.branch,
+                    title="AMH Cross-AI Corrections",
+                    summary="Live cross-AI durable corrections from AMH (HTTP / read-only FTS5 / BOOTSTRAP)",
+                )
+            )
+            leaves.append(
+                LeafNode(
+                    uri="memory://amh/fleeting",
+                    branch=self.branch,
+                    title="AMH Fleeting Staging Inbox",
+                    summary="Unreviewed fleeting thoughts staged in AMH awaiting review/promotion",
+                )
+            )
+
+        for node, _fp, proj_slug, body in self._discover_memory_files_with_text(
+            root=root, bootstrap_text=bp_text
+        ).values():
+            leaves.append(node)
             s = score_text(terms, cjk_chars, phrase, node.title, body)
             if s > 0:
                 if proj_slug is not None and root is not None:
@@ -255,7 +317,7 @@ class MemoryProvider:
                 scored.append((s, node))
 
         q_clean = query.strip()
-        if q_clean and is_amh_active(home=self.home):
+        if q_clean and amh_active:
             scored.append(
                 (
                     15,
@@ -279,7 +341,11 @@ class MemoryProvider:
                 )
             )
         scored.sort(key=lambda item: item[0], reverse=True)
-        return scored[:limit]
+        return scored[:limit], leaves
+
+    def search(self, query: str, root: Optional[pathlib.Path] = None, limit: int = 8) -> List[Tuple[int, LeafNode]]:
+        hits, _ = self.search_with_leaves(query, root=root, limit=limit)
+        return hits
 
     def activate(
         self,
