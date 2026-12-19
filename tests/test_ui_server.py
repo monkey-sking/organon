@@ -1104,6 +1104,47 @@ class OrganonUIServerTestCase(unittest.TestCase):
         snap = self._get_json("/api/snapshot")
         ab_hazards = [a["hazard"] for a in snap["distill"]["antibodies"]]
         self.assertIn(payload_hazard, ab_hazards)
+    def test_amh_online_badge_uses_bridge_available_and_http_ok(self) -> None:
+        status, raw = self._request_raw("GET", "/")
+        self.assertEqual(status, 200)
+        html = raw.decode("utf-8")
+        self.assertIn("amhBridge.available || amhBridge.http_ok || amhCorr.length > 0", html)
+        self.assertNotIn("amhBridge.online", html)
+        self.assertNotIn("amhBridge.reachable", html)
+
+    def test_promote_api_preserves_custom_reason_and_falls_back_when_empty(self) -> None:
+        src = "doc://docs/sync-engine.md"
+        dst_custom = "skill://wal-doctor"
+        dst_blank = "rule://.agents/rules/sqlite-wal.md"
+
+        res_custom = self._post_json(
+            "/api/promote",
+            {
+                "source_uri": src,
+                "target_uri": dst_custom,
+                "reason": "  Promoted from AMH cross-AI bridge  ",
+            },
+        )
+        self.assertEqual(res_custom["status"], "ok")
+
+        res_blank = self._post_json(
+            "/api/promote",
+            {
+                "source_uri": src,
+                "target_uri": dst_blank,
+                "reason": "   ",
+            },
+        )
+        self.assertEqual(res_blank["status"], "ok")
+
+        edges = self.tree.synapses_for_root(self.repo).stored_edges_for(src)
+        custom_edge = next((e for e in edges if e.target_uri == dst_custom and e.kind == "explicit"), None)
+        blank_edge = next((e for e in edges if e.target_uri == dst_blank and e.kind == "explicit"), None)
+        self.assertIsNotNone(custom_edge)
+        self.assertIsNotNone(blank_edge)
+        assert custom_edge is not None and blank_edge is not None
+        self.assertEqual(custom_edge.reason, "Promoted from AMH cross-AI bridge")
+        self.assertEqual(blank_edge.reason, "Promoted to permanent explicit synapse in Organon UI")
 
 
 if __name__ == "__main__":

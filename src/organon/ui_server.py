@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import __version__
-from .amh_bridge import amh_bridge_status, amh_list_corrections, amh_record
+from .amh_bridge import amh_bridge_status, amh_list_corrections, amh_record, resolve_amh_dir
 from .immune import GUARD_RE, _extract_retro_summary, iter_retro_candidates
 from .models import LeafNode
 from .mounts import load_mounts
@@ -98,7 +98,7 @@ def _compute_root_fs_sig(tree: OrganonTree, r: pathlib.Path) -> Tuple[Any, ...]:
         r / ".agents" / "skills",
         home_dir / ".gemini",
         home_dir / ".claude" / "rules",
-        home_dir / ".ai-memory" / "BOOTSTRAP.md",
+        resolve_amh_dir(tree.home) / "BOOTSTRAP.md",
     )
     return tuple(_stat_sig(p) for p in probe_paths)
 
@@ -1819,10 +1819,11 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/promote":
             src_u = str(body.get("source_uri") or "").strip()
             dst_u = str(body.get("target_uri") or "").strip()
+            reason = str(body.get("reason") or "").strip() or "Promoted to permanent explicit synapse in Organon UI"
             if not src_u or not dst_u:
                 self._send_json({"error": "source_uri and target_uri are required"}, status=400)
                 return
-            syn.connect(src_u, dst_u, reason="Promoted to permanent explicit synapse in Organon UI")
+            syn.connect(src_u, dst_u, reason=reason)
             self.server.broadcaster.notify_now("promote")
             self._send_json({"status": "ok", "source_uri": src_u, "target_uri": dst_u})
             return

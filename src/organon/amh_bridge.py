@@ -118,12 +118,28 @@ def _http_json(
         return None
 
 
+def resolve_amh_dir(home: Optional[pathlib.Path] = None) -> pathlib.Path:
+    """Resolve the AMH memory directory, honoring `AI_MEMORY_DIR` unless isolated to a synthetic `home`."""
+    use_env = True
+    if home is not None:
+        try:
+            if home.resolve() != pathlib.Path.home().resolve():
+                use_env = False
+        except OSError:
+            use_env = False
+    if use_env:
+        env_dir = os.environ.get("AI_MEMORY_DIR", "").strip()
+        if env_dir:
+            return pathlib.Path(env_dir).expanduser()
+    return (home or pathlib.Path.home()) / ".ai-memory"
+
+
 def _fts_db_path(home: Optional[pathlib.Path] = None) -> pathlib.Path:
-    return (home or pathlib.Path.home()) / ".ai-memory" / "search-index.db"
+    return resolve_amh_dir(home) / "search-index.db"
 
 
 def _bootstrap_path(home: Optional[pathlib.Path] = None) -> pathlib.Path:
-    return (home or pathlib.Path.home()) / ".ai-memory" / "BOOTSTRAP.md"
+    return resolve_amh_dir(home) / "BOOTSTRAP.md"
 
 
 def _query_sqlite_fts(
