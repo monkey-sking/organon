@@ -7876,10 +7876,30 @@
   let _snapshotInFlight = false;
   let _snapshotPending = false;
   let _snapshotPendingPreferLive = false;
+  let _snapshotPendingForceFresh = false;
   let _sseDebounceTimer = null;
+  let _uiBuildId = "";
+  let _sseConnectedOnce = false;
+  let _lastSseActivityAt = Date.now();
+  let _lastSnapshotAt = 0;
 
-  function scheduleSnapshotRefresh(preferLatestLive = true, delayMs = 350) {
+  function checkUiBuildId(incomingId) {
+    const id = typeof incomingId === "string" ? incomingId.trim() : "";
+    if (!id) return false;
+    if (!_uiBuildId) {
+      _uiBuildId = id;
+      return false;
+    }
+    if (_uiBuildId !== id) {
+      window.location.reload();
+      return true;
+    }
+    return false;
+  }
+
+  function scheduleSnapshotRefresh(preferLatestLive = true, delayMs = 350, forceFresh = false) {
     _snapshotPendingPreferLive = _snapshotPendingPreferLive || preferLatestLive;
+    _snapshotPendingForceFresh = _snapshotPendingForceFresh || forceFresh;
     if (document.hidden) {
       _snapshotPending = true;
       return;
@@ -7892,15 +7912,18 @@
     _sseDebounceTimer = setTimeout(() => {
       _sseDebounceTimer = null;
       const pref = _snapshotPendingPreferLive;
+      const fresh = _snapshotPendingForceFresh;
       _snapshotPendingPreferLive = false;
-      loadSnapshot(pref);
+      _snapshotPendingForceFresh = false;
+      loadSnapshot(pref, fresh);
     }, delayMs);
   }
 
-  async function loadSnapshot(preferLatestLive = false) {
+  async function loadSnapshot(preferLatestLive = false, forceFresh = false) {
     if (_snapshotInFlight) {
       _snapshotPending = true;
       _snapshotPendingPreferLive = _snapshotPendingPreferLive || preferLatestLive;
+      _snapshotPendingForceFresh = _snapshotPendingForceFresh || forceFresh;
       return;
     }
     _snapshotInFlight = true;
@@ -7909,12 +7932,19 @@
     }
     const reqRoot = state.currentRoot;
     try {
-      const qRoot = reqRoot ? `?root=${encodeURIComponent(reqRoot)}` : "";
-      const snap = await apiRequest(`/api/snapshot${qRoot}`);
+      const qs = [];
+      if (reqRoot) qs.push(`root=${encodeURIComponent(reqRoot)}`);
+      if (forceFresh) qs.push("fresh=1");
+      const qStr = qs.length > 0 ? `?${qs.join("&")}` : "";
+      const snap = await apiRequest(`/api/snapshot${qStr}`);
       if (reqRoot !== state.currentRoot) {
         _snapshotPending = true;
         return;
       }
+      if (snap && snap.meta && checkUiBuildId(snap.meta.ui_build_id)) {
+        return;
+      }
+      _lastSnapshotAt = Date.now();
       hideStatusBanner();
       const isFirst = !_loadedOnce;
       _loadedOnce = true;
@@ -7958,8 +7988,10 @@
       if (_snapshotPending && !document.hidden) {
         _snapshotPending = false;
         const pref = _snapshotPendingPreferLive;
+        const fresh = _snapshotPendingForceFresh;
         _snapshotPendingPreferLive = false;
-        scheduleSnapshotRefresh(pref, 200);
+        _snapshotPendingForceFresh = false;
+        scheduleSnapshotRefresh(pref, 200, fresh);
       }
     }
   }
@@ -7972,25 +8004,69 @@
     }
     const es = new EventSource("/api/events");
     _sseSource = es;
-    es.onopen = () => setSseStatus(true, true);
+    es.onopen = () => {
+      _lastSseActivityAt = Date.now();
+      setSseStatus(true, true);
+    };
     es.onerror = () => setSseStatus(false, true);
-    es.addEventListener("update", () => {
-      scheduleSnapshotRefresh(true, 350);
+    es.addEventListener("hello", (ev) => {
+      _lastSseActivityAt = Date.now();
+      setSseStatus(true, false);
+      let data = null;
+      try { data = JSON.parse(ev.data || "{}"); } catch (_) {}
+      if (data && checkUiBuildId(data.build_id)) return;
+      if (_sseConnectedOnce) {
+        loadWorkspaces();
+        scheduleSnapshotRefresh(true, 80, true);
+      }
+      _sseConnectedOnce = true;
+    });
+    es.addEventListener("ping", (ev) => {
+      _lastSseActivityAt = Date.now();
+      setSseStatus(true, false);
+      let data = null;
+      try { data = JSON.parse(ev.data || "{}"); } catch (_) {}
+      if (data) checkUiBuildId(data.build_id);
+    });
+    es.addEventListener("update", (ev) => {
+      _lastSseActivityAt = Date.now();
+      let data = null;
+      try { data = JSON.parse(ev.data || "{}"); } catch (_) {}
+      const isFs = Boolean(data && data.kind === "fs_change");
+      if (isFs) loadWorkspaces();
+      scheduleSnapshotRefresh(true, isFs ? 150 : 300, isFs);
     });
   }
   $("sseReconnectBtn").addEventListener("click", () => {
     connectSSE();
-    loadSnapshot(true);
+    loadSnapshot(true, true);
   });
 
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && _snapshotPending) {
-      _snapshotPending = false;
-      const pref = _snapshotPendingPreferLive;
-      _snapshotPendingPreferLive = false;
-      loadSnapshot(pref);
+  function onTabWake() {
+    if (document.hidden) return;
+    if (Date.now() - _lastSseActivityAt > 25000) {
+      connectSSE();
     }
-  });
+    if (_snapshotPending || Date.now() - _lastSnapshotAt > 4000) {
+      const pref = _snapshotPendingPreferLive;
+      const fresh = _snapshotPendingForceFresh;
+      _snapshotPending = false;
+      _snapshotPendingPreferLive = false;
+      _snapshotPendingForceFresh = false;
+      scheduleSnapshotRefresh(pref, 100, fresh);
+    }
+  }
+  document.addEventListener("visibilitychange", onTabWake);
+  window.addEventListener("focus", onTabWake);
+
+  setInterval(() => {
+    if (document.hidden) return;
+    if (Date.now() - _lastSseActivityAt > 36000) {
+      setSseStatus(false, true);
+      connectSSE();
+      scheduleSnapshotRefresh(false, 150);
+    }
+  }, 12000);
 
   window.addEventListener("resize", () => {
     resizeCosmosCanvas();

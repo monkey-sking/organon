@@ -608,12 +608,16 @@ class OrganonUIServerTestCase(unittest.TestCase):
             external_tree.activate("rule://.agents/rules/sqlite-wal.md", root=self.repo, session_id="mcp-live")
 
             lines = []
-            for _ in range(6):
+            seen_update = False
+            for _ in range(12):
                 ln = resp.fp.readline().decode("utf-8")
                 lines.append(ln)
-                if ln.startswith("data:"):
+                if ln.startswith("event: update"):
+                    seen_update = True
+                if seen_update and ln.startswith("data:"):
                     break
             joined = "".join(lines)
+            self.assertIn("event: hello", joined)
             self.assertIn("event: update", joined)
             self.assertIn("data:", joined)
         finally:
@@ -1281,6 +1285,83 @@ class OrganonUIServerTestCase(unittest.TestCase):
         self.assertNotIn("Math.max(0.25, alpha)", html)
         self.assertNotIn("floorAlpha = graphSim.draggingNode ? 0.35 : 0.003", html)
         self.assertNotIn("graphSim.alpha = Math.max(graphSim.alpha, 0.52)", html)
+
+    def test_sse_auto_update_on_synapse_update_fs_change_and_build_id(self) -> None:
+        # 1. Build ID consistency across /api/health, /api/snapshot, and /api/events hello frame
+        health = self._get_json("/api/health")
+        snap = self._get_json("/api/snapshot")
+        build_id = health.get("ui_build_id")
+        self.assertIsInstance(build_id, str)
+        self.assertEqual(len(build_id), 12)
+        self.assertEqual(snap["meta"]["ui_build_id"], build_id)
+
+        conn = self._open_conn(timeout=3.0)
+        try:
+            conn.putrequest("GET", "/api/events")
+            conn.putheader("Host", f"127.0.0.1:{self.port}" if self._tcp_mode else "localhost")
+            conn.endheaders()
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            chunk = b""
+            while b"event: hello" not in chunk or b"\n\n" not in chunk[chunk.find(b"event: hello") :]:
+                part = resp.read1(1024)
+                if not part:
+                    break
+                chunk += part
+            sse_text = chunk.decode("utf-8", errors="replace")
+            self.assertIn("event: hello", sse_text)
+            m = re.search(r"event: hello\ndata: (\{[^\n]+\})", sse_text)
+            self.assertIsNotNone(m)
+            hello_payload = json.loads(m.group(1))
+            self.assertEqual(hello_payload["build_id"], build_id)
+        finally:
+            conn.close()
+
+        # 2. In-place synapse UPDATE & activation (without new telemetry_events row) emit sqlite_change
+        syn = self.tree.synapses_for_root(self.repo)
+        a = "doc://docs/sync-engine.md"
+        b = "skill://wal-doctor"
+        now = time.time()
+        syn.record_activation("upd-s1", a, now=now - 20)
+        syn.record_activation("upd-s1", b, now=now - 18)
+
+        sub_q = self.srv.broadcaster.subscribe()
+        try:
+            # Reinforce existing edge in-place via an external connection (same row count, higher coactivations)
+            ext_tree = OrganonTree(db_path=self.db_path, home=self.home)
+            ext_syn = ext_tree.synapses_for_root(self.repo)
+            ext_syn.record_activation("upd-s1", a, now=now - 10)
+            msg1 = json.loads(sub_q.get(timeout=2.0))
+            self.assertEqual(msg1["kind"], "sqlite_change")
+
+            # Soft-disconnect existing edge (same row count, invalid_at changed)
+            ext_syn.disconnect(a, b, bidirectional=True, reason="test soft unbind")
+            msg2 = json.loads(sub_q.get(timeout=2.0))
+            self.assertEqual(msg2["kind"], "sqlite_change")
+
+            # 3. In-place Markdown doc edit triggers fs_change (active client only)
+            time.sleep(0.02)
+            doc_path = self.repo / "docs" / "sync-engine.md"
+            doc_path.write_text(
+                "# Sync Engine\n\n## CRDT Loop\nUpdated content triggers live fs_change SSE.\n",
+                encoding="utf-8",
+            )
+            msg3 = json.loads(sub_q.get(timeout=3.5))
+            self.assertEqual(msg3["kind"], "fs_change")
+        finally:
+            self.srv.broadcaster.unsubscribe(sub_q)
+
+        # 4. Verify HTML includes hot-reload, ping watchdog, and tab-wake refresh hooks
+        _, raw_html = self._request_raw("GET", "/")
+        html = raw_html.decode("utf-8")
+        for token in (
+            "checkUiBuildId",
+            'addEventListener("hello"',
+            'addEventListener("ping"',
+            "onTabWake",
+            "isFs",
+        ):
+            self.assertIn(token, html)
 
 
 if __name__ == "__main__":

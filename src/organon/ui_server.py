@@ -7,6 +7,7 @@ strictly on 127.0.0.1 and streams live SQLite WAL changes over Server-Sent Event
 from __future__ import annotations
 
 import gzip
+import hashlib
 import http.client
 import json
 import os
@@ -27,7 +28,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import __version__
 from .amh_bridge import amh_bridge_status, amh_list_corrections, amh_record, resolve_amh_dir
@@ -45,10 +46,12 @@ from .synapse import (
 from .tree import OrganonTree
 
 EDGE_PRIORITY = {"antibody": 4, "explicit": 3, "hebbian": 2, "innate": 1}
-STATIC_CACHE_TTL_SEC = 45.0
+STATIC_CACHE_TTL_SEC = 10.0
 STATIC_CACHE_MAX_ROOTS = 8
 LAUNCHD_LABEL = "com.organon.ui"
 DEFAULT_UI_LOG_PATH = pathlib.Path("/tmp/organon-ui.log")
+_FS_SIG_SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".pytest_cache"}
+_FS_SIG_MAX_FILES = 250
 
 
 @dataclass
@@ -85,11 +88,42 @@ def _stat_sig(p: pathlib.Path) -> Tuple[int, int]:
         return (0, 0)
 
 
+def _walk_tree_sig(base_dir: pathlib.Path, max_files: int = _FS_SIG_MAX_FILES) -> Tuple[int, int, int]:
+    """Bounded `(file_count, max_mtime_ns, sum_size)` signature for markdown/rule/skill files."""
+    count = 0
+    max_mtime = 0
+    sum_size = 0
+    if not base_dir.is_dir():
+        return (0, 0, 0)
+    try:
+        for dirpath, dirnames, filenames in os.walk(base_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in _FS_SIG_SKIP_DIRS)
+            for fn in sorted(filenames):
+                if not fn.endswith((".md", ".markdown", ".mdc", ".json")):
+                    continue
+                fp = os.path.join(dirpath, fn)
+                try:
+                    st = os.stat(fp)
+                except OSError:
+                    continue
+                count += 1
+                mt = int(st.st_mtime_ns)
+                if mt > max_mtime:
+                    max_mtime = mt
+                sum_size += int(st.st_size)
+                if count >= max_files:
+                    return (count, max_mtime, sum_size)
+    except OSError:
+        pass
+    return (count, max_mtime, sum_size)
+
+
 def _compute_root_fs_sig(tree: OrganonTree, r: pathlib.Path) -> Tuple[Any, ...]:
     home_dir = _effective_home(tree)
     mounts_global = tree.mounts_path or (home_dir / ".config" / "organon" / "mounts.json")
     probe_paths = (
         mounts_global,
+        _ui_allowed_roots_path(home_dir),
         r / ".agents" / "mounts.json",
         r,
         r / "docs",
@@ -100,7 +134,36 @@ def _compute_root_fs_sig(tree: OrganonTree, r: pathlib.Path) -> Tuple[Any, ...]:
         home_dir / ".claude" / "rules",
         resolve_amh_dir(tree.home) / "BOOTSTRAP.md",
     )
-    return tuple(_stat_sig(p) for p in probe_paths)
+    top_count = 0
+    top_max_mtime = 0
+    top_sum_size = 0
+    try:
+        for entry in r.iterdir():
+            if not entry.is_file():
+                continue
+            if not (
+                entry.name.endswith((".md", ".markdown", ".mdc"))
+                or entry.name in (".cursorrules", ".windsurfrules", ".clinerules")
+            ):
+                continue
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            top_count += 1
+            mt = int(st.st_mtime_ns)
+            if mt > top_max_mtime:
+                top_max_mtime = mt
+            top_sum_size += int(st.st_size)
+    except OSError:
+        pass
+    nested_sigs = (
+        (top_count, top_max_mtime, top_sum_size),
+        _walk_tree_sig(r / "docs"),
+        _walk_tree_sig(r / "Docs"),
+        _walk_tree_sig(r / ".agents"),
+    )
+    return tuple(_stat_sig(p) for p in probe_paths) + nested_sigs
 
 
 def _static_cache_key(tree: OrganonTree, r: pathlib.Path) -> Tuple[str, str, str, bool]:
@@ -1204,6 +1267,7 @@ def build_ui_snapshot(
     return {
         "meta": {
             "version": __version__,
+            "ui_build_id": _current_ui_build_id(),
             "root": str(r),
             "repo_name": r.name,
             "is_home_root": r.resolve() == _effective_home(tree),
@@ -1281,15 +1345,22 @@ class _SSEBroadcaster:
     """
 
     POLL_INTERVAL_SEC = 0.35
+    FS_POLL_EVERY_TICKS = 5  # ~1.75s when browser tabs are connected
     IDLE_WAL_CHECKPOINT_BYTES = 1024 * 1024  # 1 MiB
 
-    def __init__(self, db_path: pathlib.Path) -> None:
+    def __init__(
+        self,
+        db_path: pathlib.Path,
+        fs_poll_fn: Optional[Callable[[], Tuple[Any, ...]]] = None,
+    ) -> None:
         self.db_path = db_path
+        self._fs_poll_fn = fs_poll_fn
         self._lock = threading.Lock()
         self._clients: List[queue.Queue[str]] = []
         self._stop = threading.Event()
         self._seq = 0
-        self._last_data_sig: Optional[Tuple[int, int]] = self._snapshot_data_sig_once()
+        self._last_data_sig: Optional[Tuple[int, int, int, int, int, int]] = self._snapshot_data_sig_once()
+        self._last_fs_sig: Optional[Tuple[Any, ...]] = None
         self._thread = threading.Thread(target=self._poll_loop, name="organon-ui-sse", daemon=True)
         self._thread.start()
 
@@ -1297,20 +1368,54 @@ class _SSEBroadcaster:
         with self._lock:
             return len(self._clients)
 
-    def _read_data_sig(self, conn: sqlite3.Connection) -> Tuple[int, int]:
-        t_row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM telemetry_events").fetchone()
-        max_tid = int(t_row[0]) if t_row else 0
-        s_row = conn.execute("SELECT COUNT(*) FROM synapses").fetchone()
-        syn_cnt = int(s_row[0]) if s_row else 0
-        return (max_tid, syn_cnt)
+    def _read_data_sig(self, conn: sqlite3.Connection) -> Tuple[int, int, int, int, int, int]:
+        max_tid = 0
+        max_aid = 0
+        syn_cnt = 0
+        syn_co_sum = 0
+        syn_last_fired = 0
+        syn_last_inv = 0
+        try:
+            t_row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM telemetry_events").fetchone()
+            max_tid = int(t_row[0]) if t_row else 0
+        except sqlite3.Error:
+            pass
+        try:
+            a_row = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM activations").fetchone()
+            max_aid = int(a_row[0]) if a_row else 0
+        except sqlite3.Error:
+            pass
+        try:
+            s_row = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(coactivations), 0), "
+                "COALESCE(MAX(CAST(last_fired_ts * 1000 AS INTEGER)), 0), "
+                "COALESCE(MAX(CAST(invalid_at * 1000 AS INTEGER)), 0) "
+                "FROM synapses"
+            ).fetchone()
+            if s_row:
+                syn_cnt = int(s_row[0] or 0)
+                syn_co_sum = int(s_row[1] or 0)
+                syn_last_fired = int(s_row[2] or 0)
+                syn_last_inv = int(s_row[3] or 0)
+        except sqlite3.Error:
+            pass
+        return (max_tid, max_aid, syn_cnt, syn_co_sum, syn_last_fired, syn_last_inv)
 
-    def _snapshot_data_sig_once(self) -> Optional[Tuple[int, int]]:
+    def _snapshot_data_sig_once(self) -> Optional[Tuple[int, int, int, int, int, int]]:
         if not self.db_path.is_file():
             return None
         try:
             with sqlite3.connect(str(self.db_path), timeout=2.0) as conn:
                 return self._read_data_sig(conn)
         except sqlite3.Error:
+            return None
+
+    def _snapshot_fs_sig_once(self) -> Optional[Tuple[Any, ...]]:
+        if self._fs_poll_fn is None:
+            return None
+        try:
+            return self._fs_poll_fn()
+        except Exception:
             return None
 
     def _maybe_passive_checkpoint_wal(self) -> None:
@@ -1326,11 +1431,16 @@ class _SSEBroadcaster:
     def subscribe(self) -> queue.Queue[str]:
         q: queue.Queue[str] = queue.Queue(maxsize=32)
         with self._lock:
-            if not self._clients:
-                sig = self._snapshot_data_sig_once()
+            was_empty = not self._clients
+            self._clients.append(q)
+        if was_empty:
+            sig = self._snapshot_data_sig_once()
+            fs_sig = self._snapshot_fs_sig_once()
+            with self._lock:
                 if sig is not None:
                     self._last_data_sig = sig
-            self._clients.append(q)
+                if fs_sig is not None:
+                    self._last_fs_sig = fs_sig
         return q
 
     def unsubscribe(self, q: queue.Queue[str]) -> None:
@@ -1352,6 +1462,7 @@ class _SSEBroadcaster:
     def _poll_loop(self) -> None:
         conn: Optional[sqlite3.Connection] = None
         conn_dv: Optional[int] = None
+        tick = 0
         try:
             while not self._stop.wait(self.POLL_INTERVAL_SEC):
                 with self._lock:
@@ -1365,7 +1476,20 @@ class _SSEBroadcaster:
                         conn = None
                         conn_dv = None
                         self._maybe_passive_checkpoint_wal()
+                    tick = 0
                     continue
+
+                tick += 1
+                if self._fs_poll_fn is not None and tick % self.FS_POLL_EVERY_TICKS == 0:
+                    fs_sig = self._snapshot_fs_sig_once()
+                    if fs_sig is not None:
+                        with self._lock:
+                            prev_fs = self._last_fs_sig
+                            self._last_fs_sig = fs_sig
+                        if prev_fs is not None and fs_sig != prev_fs:
+                            invalidate_ui_static_cache()
+                            self.notify_now("fs_change")
+
                 if not self.db_path.is_file():
                     continue
                 try:
@@ -1418,7 +1542,7 @@ _STATIC_ASSETS: Dict[str, str] = {
     "three.organon.min.js": "application/javascript; charset=utf-8",
 }
 _STATIC_ASSET_CACHE: Dict[str, Tuple[float, bytes, bytes]] = {}
-_UI_HTML_CACHE: Optional[Tuple[float, bytes, bytes]] = None
+_UI_HTML_CACHE: Optional[Tuple[float, bytes, bytes, str]] = None
 
 
 def _load_ui_html_cached() -> Tuple[bytes, bytes]:
@@ -1429,8 +1553,23 @@ def _load_ui_html_cached() -> Tuple[bytes, bytes]:
         return (_UI_HTML_CACHE[1], _UI_HTML_CACHE[2])
     raw = asset_path.read_bytes()
     gz = gzip.compress(raw, compresslevel=6)
-    _UI_HTML_CACHE = (mtime, raw, gz)
+    h = hashlib.sha1()
+    h.update(__version__.encode("utf-8"))
+    h.update(b":")
+    h.update(raw)
+    build_id = h.hexdigest()[:12]
+    _UI_HTML_CACHE = (mtime, raw, gz, build_id)
     return (raw, gz)
+
+
+def _current_ui_build_id() -> str:
+    try:
+        _load_ui_html_cached()
+        if _UI_HTML_CACHE is not None:
+            return _UI_HTML_CACHE[3]
+    except OSError:
+        pass
+    return hashlib.sha1(__version__.encode("utf-8")).hexdigest()[:12]
 
 
 def _load_ui_html() -> bytes:
@@ -1476,8 +1615,10 @@ class OrganonUIHTTPServer(ThreadingHTTPServer):
         self.started_at = time.time()
         self.last_activity_at = self.started_at
         self._bound_tcp = False
+        self._roots_lock = threading.Lock()
+        self._active_roots: Set[pathlib.Path] = {self.default_root}
         syn = tree.synapses_for_root(self.default_root)
-        self.broadcaster = _SSEBroadcaster(syn.db_path)
+        self.broadcaster = _SSEBroadcaster(syn.db_path, fs_poll_fn=self._poll_active_roots_fs_sig)
         if bind_and_activate:
             try:
                 super().__init__(server_address, _OrganonUIHandler, bind_and_activate=True)
@@ -1494,6 +1635,16 @@ class OrganonUIHTTPServer(ThreadingHTTPServer):
         else:
             self.server_address = server_address
             self.RequestHandlerClass = _OrganonUIHandler
+
+    def track_active_root(self, root: pathlib.Path) -> None:
+        resolved = root.resolve()
+        with self._roots_lock:
+            self._active_roots.add(resolved)
+
+    def _poll_active_roots_fs_sig(self) -> Tuple[Any, ...]:
+        with self._roots_lock:
+            roots = sorted(self._active_roots, key=lambda p: str(p))[:4]
+        return tuple((str(rt), _compute_root_fs_sig(self.tree, rt)) for rt in roots)
 
     def register_allowed_root(self, root: str | pathlib.Path) -> pathlib.Path:
         resolved = self.tree.resolve_root(root)
@@ -1683,6 +1834,7 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "service": "organon-ui",
                     "version": __version__,
+                    "ui_build_id": _current_ui_build_id(),
                     "pid": os.getpid(),
                     "port": int(getattr(self.server, "server_port", self.server.server_address[1])),
                     "default_root": str(self.server.default_root),
@@ -1735,6 +1887,7 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/snapshot":
+            self.server.track_active_root(target_root)
             fresh_flag = str(qs.get("fresh", [""])[0]).lower() in ("1", "true", "yes")
             snap = build_ui_snapshot(self.server.tree, root=target_root, fresh=fresh_flag)
             self._send_json(snap)
@@ -1806,6 +1959,8 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
             sub_q = self.server.broadcaster.subscribe()
             try:
                 self.wfile.write(b": connected\n\n")
+                hello = json.dumps({"build_id": _current_ui_build_id(), "ts": time.time()})
+                self.wfile.write(f"event: hello\ndata: {hello}\n\n".encode("utf-8"))
                 self.wfile.flush()
                 while True:
                     try:
@@ -1814,7 +1969,8 @@ class _OrganonUIHandler(BaseHTTPRequestHandler):
                         self.wfile.write(frame)
                         self.wfile.flush()
                     except queue.Empty:
-                        self.wfile.write(b": keepalive\n\n")
+                        ping = json.dumps({"build_id": _current_ui_build_id(), "ts": time.time()})
+                        self.wfile.write(f"event: ping\ndata: {ping}\n\n".encode("utf-8"))
                         self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
