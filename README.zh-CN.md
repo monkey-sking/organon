@@ -274,7 +274,7 @@ orgn slim --restore --backup-id <id>
 无需复制文件，直接挂载外部 Obsidian Vault、团队规则、复盘目录、记忆库或技能库。默认写入全局 `~/.config/organon/mounts.json`（在任意业务 `--root` 下自动在线）；传 `--repo` 可仅对单个仓库写入 `<root>/.agents/mounts.json`。
 
 ```bash
-orgn mount add doc vault ~/Obsidian/Vault
+orgn mount add doc vault ~/Obsidian/Vault --context "架构笔记与 ADR 决策"
 orgn mount add memory mnemon ~/mnemon/hot
 orgn mount add rule dsh ~/.dsh/rules
 orgn mount add retro retros ~/retros/candidates
@@ -294,11 +294,12 @@ orgn --version
 # L0：查看任意仓库的树干规模、挂载源与突触数量（/tmp 探针目录自动隔离数据库）
 orgn tree --root /path/to/repo
 
-# L1：跨五分支 FTS5 BM25 混合稀疏搜索（支持中英文，同时召回当前仓库与全局 mount 挂载源）
-orgn search "auth token" --root /path/to/repo --limit 8
+# L1：跨五分支 FTS5 BM25 混合稀疏搜索（支持 -q/--query 多子查询 RRF 融合及 frontmatter aliases/keywords/tags 索引）
+orgn search "auth token" -q "鉴权" --query "session" --root /path/to/repo --limit 8
 orgn search "architecture" --branch doc --mode qa --tag auth --path-prefix docs/ --since-days 30 --root /path/to/repo
 
-# L2：激活一个或多个叶子正文（支持外部挂载 URI、合法软链、--offset 分页与 --no-record 静默读取）+ 触发免疫抗体
+# L1.5 / L2：紧凑章节大纲（--outline）或分页激活叶子正文（404 模糊推荐、--offset 与 --no-record）
+orgn activate "doc://docs/architecture.md" --outline --root /path/to/repo
 orgn activate "doc://docs/architecture.md#Auth" --root /path/to/repo --session auth-fix --offset 1
 orgn activate "doc://mount/vault/architecture.md#Sync" --root /path/to/repo --no-record
 
@@ -349,7 +350,7 @@ orgn ui service status   # 后台常驻服务管理：install|status|restart|uni
 
 启动零依赖本地 Web 控制台（监听 `127.0.0.1`，支持中/英双语与浅色/深色/自动主题），包含三大核心面板：
 
-- **Knowledge Map（知识地图 · 2D & Three.js 3D WebGL）**：支持 **`2D / 3D`** 无缝切换（内置摇树裁剪离线 Three.js r187，零外网 CDN，WebGL 不可用自动回退 2D），内置两种 3D 空间拓扑——**🌌 星云（Galaxy）**与 **🧬 皮层（Strata）**（顶层「规则与免疫」→ 中层「知识与技能」→ 底层「记忆与工具」三层皮层圆环，跨层突触纵向穿透），支持 3D 神经电火花与冲击波、亲密度编码边（`✦ ×N` 徽章）、**可折叠左侧作用域目录栏**、Retina 无重叠动态 LOD 标签、**真实放电回放条（Real Firing Replay）**、延时生长动画及侧滑**切片阅读抽屉**。
+- **Knowledge Map（知识地图 · 2D & Three.js 3D WebGL）**：支持 **`2D / 3D`** 无缝切换（内置摇树裁剪离线 Three.js r187，零外网 CDN，自动回退 2D），内置 **🌌 星云（Galaxy）**与 **🧬 皮层（Strata）**三层拓扑、3D 神经电火花与冲击波、亲密度编码边（`✦ ×N` 徽章）、**`📌` 节点钉选、`1-hop / 2-hop` 邻域聚焦与最短路径寻路**、可折叠目录栏、Retina 动态 LOD 标签、**真实放电回放条**、延时生长动画及侧滑**切片阅读抽屉**。
 - **Live Flow（实时回路）**：基于 SQLite WAL SSE（`/api/events`）的主从双栏追踪台——左栏按会话/事件类型筛选合并后的 `activate` / `recall` / `checkpoint` 时间线，右栏 3 段式呈现触发源、自动联想与 `🛡️` 免疫护盾、以及实时内容切片预览与 0-Token 门禁。
 - **Distill（向上蒸馏）**：五阶蒸馏阶梯 + **高频跨会话赫布突触自动固化**（满 `5` 次且跨 `3` 会话自动升格，支持一键撤销与手动晋升）+ 复盘门禁守护进度条 + **现役免疫护盾清单**（查看/一键解绑）+ **AMH 跨 AI 纠错流**与**睡眠修剪（Sleep Prune）**。
 
@@ -377,7 +378,7 @@ organon serve --with-proxy [--config /path/to/servers.json]
 ```
 
 - 当存在 `~/.config/mcp-meta/servers.json`（或传入 `--with-proxy`）时，单进程同时暴露 7 个上下文元工具以及 2 个上游 MCP 懒加载转发工具（`mcp_tools`、`mcp_call`）：
-  - `organon_tree`、`organon_search`、`organon_activate`（支持 `offset` 分页）、`organon_synapses`（支持 `connect_to`、`kind="explicit"|"antibody"`、`disconnect`、`reason`、`guard`）、`organon_role`、`organon_prune`（支持 `min_weight`、`session`、`prune_orphans`）、`organon_distill`。
+  - `organon_tree`（含挂载 `--context` 作用域说明）、`organon_search`（支持 `queries` 多子查询 RRF 融合）、`organon_activate`（支持 `offset` 分页与 `outline` 大纲）、`organon_synapses`（支持 `connect_to`、`kind="explicit"|"antibody"`、`disconnect`、`reason`、`guard`）、`organon_role`、`organon_prune`（支持 `min_weight`、`session`、`prune_orphans`）、`organon_distill`。
 - 若宿主已挂载独立 Magpie Hub，默认 `organon serve`（或显式 `--no-proxy`）仅暴露 7 个上下文工具，避免工具重名。
 
 ### 7. 自定义项目岗位（`<repo>/.agents/roles.json`）

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import os
 import pathlib
 import re
@@ -117,12 +118,18 @@ class OrganonTree:
             mounts_path=self.mounts_path,
             include_global=self.include_global_mounts,
         )
+        mount_contexts = [
+            {"branch": m.branch, "alias": m.alias, "scope": m.scope, "context": m.context}
+            for m in mounts
+            if m.context
+        ]
         return {
             "root": str(r),
             "branches": counts,
             "total_leaves": sum(counts.values()),
             "synapse_edges": syn.count_edges(),
             "mounts": len(mounts),
+            "mount_contexts": mount_contexts,
             "probe_isolated": syn is not self.synapses,
         }
 
@@ -161,7 +168,7 @@ class OrganonTree:
 
     def search(
         self,
-        query: str,
+        query: str = "",
         branch: Optional[str] = None,
         root: Optional[str | pathlib.Path] = None,
         limit: int = 8,
@@ -169,7 +176,23 @@ class OrganonTree:
         tags: Optional[Sequence[str]] = None,
         path_prefix: Optional[str] = None,
         since_days: Optional[float] = None,
+        queries: Optional[Sequence[str]] = None,
     ) -> List[Tuple[int, LeafNode]]:
+        subqueries: List[str] = []
+        seen_q: Set[str] = set()
+        for raw_q in [query] + list(queries or []):
+            sq = str(raw_q or "").strip()
+            if not sq:
+                continue
+            qk = sq.lower()
+            if qk not in seen_q:
+                seen_q.add(qk)
+                subqueries.append(sq)
+            if len(subqueries) >= 6:
+                break
+        if not subqueries:
+            return []
+
         r = self.resolve_root(root)
         norm_mode = (mode or "retrieval").strip().lower()
         if norm_mode not in ("retrieval", "qa"):
@@ -185,41 +208,6 @@ class OrganonTree:
             if branch and branch in self.providers
             else list(self.providers.items())
         )
-        by_uri: Dict[str, Tuple[int, LeafNode]] = {}
-        discovered_leaves_by_branch: Dict[str, List[LeafNode]] = {}
-        for br_name, prov in target_items:
-            if hasattr(prov, "search_with_leaves"):
-                hits, br_leaves = prov.search_with_leaves(query, root=r, limit=fetch_limit)  # type: ignore[attr-defined]
-                discovered_leaves_by_branch[br_name] = br_leaves
-            else:
-                hits = prov.search(query, root=r, limit=fetch_limit)  # type: ignore[attr-defined]
-            for sc, lf in hits:
-                prev = by_uri.get(lf.uri)
-                if prev is None or sc > prev[0]:
-                    by_uri[lf.uri] = (sc, lf)
-
-        # Blend zero-dependency SQLite FTS5 BM25 scores (supports English + CJK bigrams)
-        try:
-            syn = self.synapses_for_root(r)
-            known: List[LeafNode] = []
-            for br_name, prov in self.providers.items():
-                if br_name in discovered_leaves_by_branch:
-                    known.extend(discovered_leaves_by_branch[br_name])
-                else:
-                    known.extend(prov.list_leaves(r))  # type: ignore[attr-defined]
-            syn.sync_fts_leaves(known)
-            fts_scores = syn.search_fts(query, branch=branch, limit=fetch_limit)
-            known_map = {lf.uri: lf for lf in known}
-            for u, bm25_val in fts_scores.items():
-                bonus = int(round(bm25_val * 2.0))
-                if u in by_uri:
-                    prev_sc, lf = by_uri[u]
-                    by_uri[u] = (prev_sc + bonus, lf)
-                elif u in known_map:
-                    by_uri[u] = (bonus, known_map[u])
-        except Exception:
-            pass
-
         cutoff_ts = (time.time() - float(since_days) * 86400.0) if since_days is not None else None
         mount_map: Optional[Dict[str, pathlib.Path]] = None
         if cutoff_ts is not None or req_tags:
@@ -250,51 +238,120 @@ class OrganonTree:
             return fp
 
         file_tag_cache: Dict[str, Set[str]] = {}
-        filtered: List[Tuple[int, LeafNode]] = []
-        for sc, lf in by_uri.values():
-            fp = _resolve_leaf_file(lf) if (req_tags or cutoff_ts is not None) else None
-            if req_tags:
-                leaf_tags = {t.strip().lstrip("#").lower() for t in (lf.tags or []) if t}
-                for m in re.findall(r"(?:^|[\s>:,;(\[])#([a-zA-Z0-9_\-\u4e00-\u9fff]+)", f"{lf.title} {lf.summary}"):
-                    leaf_tags.add(m.lower())
-                if fp is not None and not all(rt in leaf_tags for rt in req_tags):
-                    cache_key = str(fp)
-                    if cache_key not in file_tag_cache:
-                        ftags: Set[str] = set()
-                        try:
-                            head = fp.read_text(encoding="utf-8", errors="replace")[:2048]
-                            for m in re.findall(r"(?:^|[\s>:,;(\[])#([a-zA-Z0-9_\-\u4e00-\u9fff]+)", head, flags=re.M):
-                                ftags.add(m.lower())
-                            fm_m = re.match(r"^---\s*\n(.*?)\n---", head, flags=re.S)
-                            if fm_m:
-                                tm = re.search(r"^tags:\s*\[([^\]]+)\]", fm_m.group(1), flags=re.M)
-                                if tm:
-                                    for item in tm.group(1).split(","):
-                                        clean_t = item.strip().strip("\"'").lstrip("#").lower()
-                                        if clean_t:
-                                            ftags.add(clean_t)
-                        except OSError:
-                            pass
-                        file_tag_cache[cache_key] = ftags
-                    leaf_tags |= file_tag_cache[cache_key]
-                if not all(rt in leaf_tags for rt in req_tags):
-                    continue
-            if norm_prefix:
-                uri_l = lf.uri.lower()
-                path_l = (lf.path or "").lower()
-                if norm_prefix not in uri_l and norm_prefix not in path_l:
-                    continue
-            if cutoff_ts is not None:
-                if fp is None:
-                    continue
-                try:
-                    if os.path.getmtime(fp) < cutoff_ts:
-                        continue
-                except OSError:
-                    continue
-            filtered.append((sc, lf))
+        syn = self.synapses_for_root(r)
+        fts_synced = False
+        known_cache: List[LeafNode] = []
+        known_map_cache: Dict[str, LeafNode] = {}
 
-        scored = sorted(filtered, key=lambda item: item[0], reverse=True)
+        def _run_subquery(q_str: str) -> List[Tuple[int, LeafNode]]:
+            nonlocal fts_synced, known_cache, known_map_cache
+            by_uri: Dict[str, Tuple[int, LeafNode]] = {}
+            discovered_leaves_by_branch: Dict[str, List[LeafNode]] = {}
+            for br_name, prov in target_items:
+                if hasattr(prov, "search_with_leaves"):
+                    hits, br_leaves = prov.search_with_leaves(q_str, root=r, limit=fetch_limit)  # type: ignore[attr-defined]
+                    discovered_leaves_by_branch[br_name] = br_leaves
+                else:
+                    hits = prov.search(q_str, root=r, limit=fetch_limit)  # type: ignore[attr-defined]
+                for sc, lf in hits:
+                    prev = by_uri.get(lf.uri)
+                    if prev is None or sc > prev[0]:
+                        by_uri[lf.uri] = (sc, lf)
+
+            # Blend zero-dependency SQLite FTS5 BM25 scores (supports English + CJK bigrams)
+            try:
+                if not fts_synced:
+                    known: List[LeafNode] = []
+                    for br_name, prov in self.providers.items():
+                        if br_name in discovered_leaves_by_branch:
+                            known.extend(discovered_leaves_by_branch[br_name])
+                        else:
+                            known.extend(prov.list_leaves(r))  # type: ignore[attr-defined]
+                    syn.sync_fts_leaves(known)
+                    known_cache = known
+                    known_map_cache = {lf.uri: lf for lf in known}
+                    fts_synced = True
+                fts_scores = syn.search_fts(q_str, branch=branch, limit=fetch_limit)
+                for u, bm25_val in fts_scores.items():
+                    bonus = int(round(bm25_val * 2.0))
+                    if u in by_uri:
+                        prev_sc, lf = by_uri[u]
+                        by_uri[u] = (prev_sc + bonus, lf)
+                    elif u in known_map_cache:
+                        by_uri[u] = (bonus, known_map_cache[u])
+            except Exception:
+                pass
+
+            filtered: List[Tuple[int, LeafNode]] = []
+            for sc, lf in by_uri.values():
+                fp = _resolve_leaf_file(lf) if (req_tags or cutoff_ts is not None) else None
+                if req_tags:
+                    leaf_tags = {t.strip().lstrip("#").lower() for t in (lf.tags or []) if t}
+                    for m in re.findall(r"(?:^|[\s>:,;(\[])#([a-zA-Z0-9_\-\u4e00-\u9fff]+)", f"{lf.title} {lf.summary}"):
+                        leaf_tags.add(m.lower())
+                    if fp is not None and not all(rt in leaf_tags for rt in req_tags):
+                        cache_key = str(fp)
+                        if cache_key not in file_tag_cache:
+                            ftags: Set[str] = set()
+                            try:
+                                head = fp.read_text(encoding="utf-8", errors="replace")[:2048]
+                                for m in re.findall(r"(?:^|[\s>:,;(\[])#([a-zA-Z0-9_\-\u4e00-\u9fff]+)", head, flags=re.M):
+                                    ftags.add(m.lower())
+                                fm_m = re.match(r"^---\s*\n(.*?)\n---", head, flags=re.S)
+                                if fm_m:
+                                    tm = re.search(r"^tags:\s*\[([^\]]+)\]", fm_m.group(1), flags=re.M)
+                                    if tm:
+                                        for item in tm.group(1).split(","):
+                                            clean_t = item.strip().strip("\"'").lstrip("#").lower()
+                                            if clean_t:
+                                                ftags.add(clean_t)
+                            except OSError:
+                                pass
+                            file_tag_cache[cache_key] = ftags
+                        leaf_tags |= file_tag_cache[cache_key]
+                    if not all(rt in leaf_tags for rt in req_tags):
+                        continue
+                if norm_prefix:
+                    uri_l = lf.uri.lower()
+                    path_l = (lf.path or "").lower()
+                    if norm_prefix not in uri_l and norm_prefix not in path_l:
+                        continue
+                if cutoff_ts is not None:
+                    if fp is None:
+                        continue
+                    try:
+                        if os.path.getmtime(fp) < cutoff_ts:
+                            continue
+                    except OSError:
+                        continue
+                filtered.append((sc, lf))
+
+            return sorted(filtered, key=lambda item: item[0], reverse=True)
+
+        if len(subqueries) == 1:
+            scored = _run_subquery(subqueries[0])
+        else:
+            # Reciprocal Rank Fusion (k=20) with multi-subquery hit boost
+            max_raw: Dict[str, int] = {}
+            ranks_by_uri: Dict[str, List[int]] = {}
+            node_by_uri: Dict[str, LeafNode] = {}
+            for sq in subqueries:
+                sub_hits = _run_subquery(sq)
+                for rank_i, (sc, lf) in enumerate(sub_hits, start=1):
+                    u = lf.uri
+                    ranks_by_uri.setdefault(u, []).append(rank_i)
+                    prev_max = max_raw.get(u)
+                    if prev_max is None or sc > prev_max:
+                        max_raw[u] = sc
+                        node_by_uri[u] = lf
+            fused: List[Tuple[int, int, int, str, LeafNode]] = []
+            for u, r_list in ranks_by_uri.items():
+                rrf_sum = sum(60.0 / (20 + r_i) for r_i in r_list)
+                multi_hit_boost = 1.0 + 0.5 * (len(r_list) - 1)
+                fused_score = max_raw[u] + round(rrf_sum * multi_hit_boost)
+                fused.append((fused_score, len(r_list), max_raw[u], u, node_by_uri[u]))
+            fused.sort(key=lambda item: (-item[0], -item[1], -item[2], item[3]))
+            scored = [(item[0], item[4]) for item in fused]
 
         if norm_mode == "qa" and scored:
             real_hits = [
@@ -311,6 +368,42 @@ class OrganonTree:
 
         return scored[:limit]
 
+    def _suggest_similar_uris(
+        self, uri: str, branch: str, target: str, known_leaves: Sequence[LeafNode], limit: int = 3
+    ) -> List[str]:
+        if not known_leaves:
+            return []
+        target_no_hash = target.split("#", 1)[0]
+        raw_stem = pathlib.PurePosixPath(target_no_hash).stem.lower()
+        same_branch_uris = [lf.uri for lf in known_leaves if lf.branch == branch]
+        all_uris = [lf.uri for lf in known_leaves]
+        pool = same_branch_uris if same_branch_uris else all_uris
+
+        suggestions: List[str] = []
+        seen: Set[str] = set()
+        for cand in difflib.get_close_matches(uri, pool, n=limit, cutoff=0.45):
+            if cand not in seen:
+                seen.add(cand)
+                suggestions.append(cand)
+        if len(suggestions) < limit and raw_stem and len(raw_stem) >= 2:
+            for cand in pool:
+                if cand in seen:
+                    continue
+                cand_stem = pathlib.PurePosixPath(cand.split("://", 1)[-1].split("#", 1)[0]).stem.lower()
+                if raw_stem in cand_stem or (len(cand_stem) >= 3 and cand_stem in raw_stem):
+                    seen.add(cand)
+                    suggestions.append(cand)
+                    if len(suggestions) >= limit:
+                        break
+        if len(suggestions) < limit and pool is not all_uris:
+            for cand in difflib.get_close_matches(uri, all_uris, n=limit, cutoff=0.5):
+                if cand not in seen:
+                    seen.add(cand)
+                    suggestions.append(cand)
+                    if len(suggestions) >= limit:
+                        break
+        return suggestions[:limit]
+
     def activate(
         self,
         uri: str,
@@ -319,6 +412,7 @@ class OrganonTree:
         record_hebbian: bool = True,
         top_k_synapses: int = 5,
         offset: int = 1,
+        outline: bool = False,
         _include_footer: bool = True,
         _known_leaves: Optional[Sequence[LeafNode]] = None,
         _innate_index: Optional[InnateSynapseIndex] = None,
@@ -334,11 +428,19 @@ class OrganonTree:
 
         r = self.resolve_root(root)
         try:
-            res = prov.activate(target, root=r, offset=offset)  # type: ignore[attr-defined]
+            res = prov.activate(target, root=r, offset=offset, outline=outline)  # type: ignore[attr-defined]
         except TypeError:
-            res = prov.activate(target, root=r)  # type: ignore[attr-defined]
+            try:
+                res = prov.activate(target, root=r, offset=offset)  # type: ignore[attr-defined]
+            except TypeError:
+                res = prov.activate(target, root=r)  # type: ignore[attr-defined]
         if res is None:
-            return None, f"Error: leaf '{uri}' not found under {r}.", []
+            known = _known_leaves if _known_leaves is not None else self.all_known_leaves(r)
+            suggestions = self._suggest_similar_uris(uri, branch, target, known, limit=3)
+            msg = f"Error: leaf '{uri}' not found under {r}."
+            if suggestions:
+                msg += " Did you mean: " + ", ".join(f"`{s}`" for s in suggestions) + "?"
+            return None, msg, []
 
         node, payload = res
         canonical_uri = node.uri
@@ -444,6 +546,7 @@ class OrganonTree:
         record_hebbian: bool = True,
         top_k_synapses: int = 5,
         offset: int = 1,
+        outline: bool = False,
         max_items: int = 10,
     ) -> Tuple[List[LeafNode], str, List[SynapseEdge]]:
         """Activate 1..N leaf URIs in one bounded round with deduplicated synapses & immune antibodies."""
@@ -468,6 +571,7 @@ class OrganonTree:
                 record_hebbian=record_hebbian,
                 top_k_synapses=top_k_synapses,
                 offset=offset,
+                outline=outline,
             )
             return ([node] if node is not None else []), rendered, edges
 
@@ -496,6 +600,7 @@ class OrganonTree:
                 record_hebbian=record_hebbian,
                 top_k_synapses=top_k_synapses,
                 offset=offset,
+                outline=outline,
                 _include_footer=False,
                 _known_leaves=known_leaves,
                 _innate_index=innate_index,

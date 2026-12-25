@@ -25,6 +25,14 @@ class MountSpec:
     alias: str
     path: pathlib.Path
     scope: str = "global"  # "global" | "repo"
+    context: str = ""
+
+
+def _serialize_mount(m: MountSpec) -> Dict[str, str]:
+    entry = {"branch": m.branch, "alias": m.alias, "path": str(m.path)}
+    if m.context:
+        entry["context"] = m.context
+    return entry
 
 
 def safe_rel_subpath(base_dir: pathlib.Path, rel_path: str) -> Optional[pathlib.Path]:
@@ -123,9 +131,18 @@ def _parse_mounts_file(fp: pathlib.Path, scope: str) -> List[MountSpec]:
         branch = str(item.get("branch") or "").strip().lower()
         alias = str(item.get("alias") or "").strip()
         raw_path = str(item.get("path") or "").strip()
+        context = str(item.get("context") or "").strip()
         if branch not in VALID_MOUNT_BRANCHES or not ALIAS_RE.match(alias) or not raw_path:
             continue
-        out.append(MountSpec(branch=branch, alias=alias, path=pathlib.Path(raw_path).expanduser(), scope=scope))
+        out.append(
+            MountSpec(
+                branch=branch,
+                alias=alias,
+                path=pathlib.Path(raw_path).expanduser(),
+                scope=scope,
+                context=context,
+            )
+        )
     return out
 
 
@@ -163,6 +180,7 @@ def add_mount(
     repo_root: Optional[pathlib.Path] = None,
     home: Optional[pathlib.Path] = None,
     mounts_path: Optional[pathlib.Path] = None,
+    context: str = "",
 ) -> MountSpec:
     b = branch.strip().lower()
     if b not in VALID_MOUNT_BRANCHES:
@@ -180,17 +198,16 @@ def add_mount(
     existing = _parse_mounts_file(cfg_file, scope)
 
     key_b = "doc" if b == "retro" else b
+    prev_match = [m for m in existing if (("doc" if m.branch == "retro" else m.branch), m.alias) == (key_b, a)]
     kept = [m for m in existing if (("doc" if m.branch == "retro" else m.branch), m.alias) != (key_b, a)]
-    spec = MountSpec(branch=b, alias=a, path=p_abs, scope=scope)
+    clean_ctx = str(context or "").strip()
+    if not clean_ctx and prev_match:
+        clean_ctx = prev_match[0].context
+    spec = MountSpec(branch=b, alias=a, path=p_abs, scope=scope, context=clean_ctx)
     kept.append(spec)
 
     cfg_file.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "mounts": [
-            {"branch": m.branch, "alias": m.alias, "path": str(m.path)}
-            for m in kept
-        ]
-    }
+    payload = {"mounts": [_serialize_mount(m) for m in kept]}
     cfg_file.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return spec
 
@@ -215,11 +232,6 @@ def remove_mount(
     ]
     removed = len(existing) - len(kept)
     if removed > 0:
-        payload = {
-            "mounts": [
-                {"branch": m.branch, "alias": m.alias, "path": str(m.path)}
-                for m in kept
-            ]
-        }
+        payload = {"mounts": [_serialize_mount(m) for m in kept]}
         cfg_file.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return removed

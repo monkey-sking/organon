@@ -9,7 +9,7 @@ from typing import List, Optional, Tuple
 
 from ..models import LeafNode
 from ..mounts import MountSpec, load_mounts, mounts_for_branch, safe_rel_subpath, walk_markdown_files
-from .text_utils import score_text, tokenize_query
+from .text_utils import parse_frontmatter, parse_frontmatter_list, score_text, tokenize_query
 
 DOC_ROOT_NAMES = (
     "Docs",
@@ -177,8 +177,23 @@ class DocsProvider:
         """Backward-compatible repo file iterator (excludes external mounts for repo-only bloat counts)."""
         return [fp for key, fp in self._iter_entries(root) if not key.startswith("mount/")]
 
+    def _extract_frontmatter_fields(self, lines: List[str]) -> Tuple[List[str], str]:
+        """Return `(tags, aliases_and_keywords_text)` from YAML frontmatter if present."""
+        if not lines or not lines[0].startswith("---"):
+            return [], ""
+        meta, _ = parse_frontmatter("\n".join(lines))
+        tags = [t.lstrip("#") for t in parse_frontmatter_list(meta.get("tags", "")) if t.lstrip("#")]
+        alias_terms = parse_frontmatter_list(meta.get("aliases", "")) + parse_frontmatter_list(
+            meta.get("keywords", "")
+        )
+        return tags, " ".join(alias_terms)
+
     def _split_sections_from_lines(
-        self, rel_key: str, file_path: pathlib.Path, lines: List[str]
+        self,
+        rel_key: str,
+        file_path: pathlib.Path,
+        lines: List[str],
+        tags: Optional[List[str]] = None,
     ) -> List[Tuple[LeafNode, str]]:
         doc_title = file_path.stem
         headings: List[Tuple[int, int, str]] = []
@@ -215,6 +230,7 @@ class DocsProvider:
                 path=rel_key,
                 start_line=1,
                 end_line=max(1, len(lines)),
+                tags=list(tags or []),
             )
             return [(node, body)]
 
@@ -231,6 +247,7 @@ class DocsProvider:
                 path=rel_key,
                 start_line=start_ln,
                 end_line=end_ln,
+                tags=list(tags or []),
             )
             sections.append((node, sec_text))
         return sections
@@ -250,19 +267,23 @@ class DocsProvider:
         leaves: List[LeafNode] = []
         for rel_key, fp in self._iter_entries(root):
             title = fp.stem
+            head_lines: List[str] = []
             try:
                 with fp.open("r", encoding="utf-8", errors="replace") as f:
                     for _ in range(25):
                         ln = f.readline()
                         if not ln:
                             break
+                        head_lines.append(ln.rstrip("\r\n"))
                         m = HEADING_RE.match(ln)
-                        if m and len(m.group(1)) == 1:
+                        if m and len(m.group(1)) == 1 and title == fp.stem:
                             title = m.group(2).strip()
-                            break
             except OSError:
                 pass
-            leaves.append(LeafNode(uri=f"doc://{rel_key}", branch=self.branch, title=title, summary=rel_key, path=rel_key))
+            tags, _ = self._extract_frontmatter_fields(head_lines)
+            leaves.append(
+                LeafNode(uri=f"doc://{rel_key}", branch=self.branch, title=title, summary=rel_key, path=rel_key, tags=tags)
+            )
         return leaves
 
     def search_with_leaves(
@@ -285,12 +306,21 @@ class DocsProvider:
                 if m and len(m.group(1)) == 1:
                     title = m.group(2).strip()
                     break
+            tags, alias_text = self._extract_frontmatter_fields(lines)
             leaves.append(
-                LeafNode(uri=f"doc://{rel_key}", branch=self.branch, title=title, summary=rel_key, path=rel_key)
+                LeafNode(
+                    uri=f"doc://{rel_key}",
+                    branch=self.branch,
+                    title=title,
+                    summary=rel_key,
+                    path=rel_key,
+                    tags=list(tags),
+                )
             )
-            for node, sec_text in self._split_sections_from_lines(rel_key, fp, lines):
+            for node, sec_text in self._split_sections_from_lines(rel_key, fp, lines, tags=tags):
                 heading = node.uri.split("#", 1)[1] if "#" in node.uri else ""
-                s = score_text(terms, cjk_chars, phrase, f"{node.path} {node.title}", sec_text, heading=heading)
+                score_title = f"{node.path} {node.title} {alias_text}".strip() if alias_text else f"{node.path} {node.title}"
+                s = score_text(terms, cjk_chars, phrase, score_title, sec_text, heading=heading)
                 if s > 0:
                     scored.append((s, node))
         scored.sort(key=lambda item: item[0], reverse=True)
@@ -332,6 +362,7 @@ class DocsProvider:
         target: str,
         root: Optional[pathlib.Path] = None,
         offset: int = 1,
+        outline: bool = False,
     ) -> Optional[Tuple[LeafNode, str]]:
         if "#" in target:
             rel_key, heading_q = target.split("#", 1)
@@ -345,9 +376,44 @@ class DocsProvider:
         lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
         total = len(lines)
         rel_offset = max(1, int(offset))
+        tags, _ = self._extract_frontmatter_fields(lines)
+
+        if outline:
+            doc_title = file_path.stem
+            for ln in lines[:25]:
+                m = HEADING_RE.match(ln)
+                if m and len(m.group(1)) == 1:
+                    doc_title = m.group(2).strip()
+                    break
+            base_node = LeafNode(
+                uri=f"doc://{rel_key}",
+                branch=self.branch,
+                title=doc_title,
+                summary=rel_key,
+                path=rel_key,
+                start_line=1,
+                end_line=max(1, total),
+                tags=tags,
+            )
+            sections = self._split_sections_from_lines(rel_key, file_path, lines, tags=tags)
+            heading_sections = [pair for pair in sections if "#" in pair[0].uri]
+            if not heading_sections:
+                body = (
+                    f"# Outline: {rel_key} ({total} lines)\n\n"
+                    f"_(No Markdown headings found — activate `doc://{rel_key}` with offset=1 "
+                    f"to read L1-L{min(total, MAX_SECTION_LINES)}.)_"
+                )
+                return base_node, body
+            toc_lines = [f"# Outline: {rel_key} ({total} lines, {len(heading_sections)} section(s))", ""]
+            for sec_node, _ in heading_sections:
+                s_l = sec_node.start_line or 1
+                e_l = sec_node.end_line or total
+                h_title = sec_node.uri.split("#", 1)[1]
+                toc_lines.append(f"- L{s_l}-L{e_l} ({e_l - s_l + 1}L) `{sec_node.uri}` — {h_title}")
+            return base_node, "\n".join(toc_lines)
 
         if heading_q:
-            sections = self._split_sections_by_key(rel_key, file_path)
+            sections = self._split_sections_from_lines(rel_key, file_path, lines, tags=tags)
             ql = heading_q.strip().lower()
             exact = [pair for pair in sections if pair[0].uri.split("#", 1)[-1].lower() == ql]
             partial = [pair for pair in sections if ql in pair[0].uri.split("#", 1)[-1].lower()]
@@ -372,6 +438,7 @@ class DocsProvider:
                 path=rel_key,
                 start_line=s_ln,
                 end_line=e_ln,
+                tags=tags,
             )
 
         numbered = "\n".join(f"L{ln}: {lines[ln - 1]}" for ln in range(s_ln, e_ln + 1)) if total > 0 else ""
@@ -383,4 +450,9 @@ class DocsProvider:
                 f"\n\n... [Truncated at {MAX_SECTION_LINES} lines — "
                 f"pass offset={next_offset} to read L{e_ln + 1}-L{target_end}]"
             )
+            if heading_q is None:
+                sections = self._split_sections_from_lines(rel_key, file_path, lines, tags=tags)
+                sec_hints = [f"`{sn.uri}`" for sn, _ in sections if "#" in sn.uri][:8]
+                if sec_hints:
+                    body += "\n[📑 Doc Sections]: " + ", ".join(sec_hints)
         return node, body

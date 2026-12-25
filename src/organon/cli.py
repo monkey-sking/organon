@@ -35,7 +35,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_tree.add_argument("--root", help="Repository root path")
 
     p_search = sub.add_parser("search", help="Search leaves across all 5 branches or one branch")
-    p_search.add_argument("query", help="Search query")
+    p_search.add_argument("query", nargs="?", default="", help="Search query")
+    p_search.add_argument("-q", "--query", dest="queries", action="append", default=[], help="Additional sub-query for RRF multi-query fusion (repeatable, up to 6)")
     p_search.add_argument("--branch", choices=["skill", "doc", "rule", "mcp", "memory"], help="Restrict to one branch")
     p_search.add_argument("--mode", choices=["retrieval", "qa"], default="retrieval", help="Intent mode: retrieval (broad) or qa (precision-first)")
     p_search.add_argument("--tag", dest="tags", action="append", default=[], help="Filter by tag (repeatable)")
@@ -49,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_act.add_argument("--root", help="Repository root path")
     p_act.add_argument("--session", default="cli", help="Session ID for Hebbian co-activation")
     p_act.add_argument("--offset", type=int, default=1, help="1-based starting line offset for paginated leaves")
+    p_act.add_argument("--outline", action="store_true", help="Return compact L1.5 section outline (TOC with line ranges and #heading URIs) instead of body lines")
     p_act.add_argument("--no-record", action="store_true", help="Do not record Hebbian activation")
 
     p_syn = sub.add_parser("synapses", help="Inspect, connect, or disconnect lateral synapses")
@@ -69,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     m_add.add_argument("branch", choices=list(VALID_MOUNT_BRANCHES), help="Target branch (doc, retro, rule, memory, skill)")
     m_add.add_argument("alias", help="Short mount alias (e.g. vault, mnemon, dsh-rules)")
     m_add.add_argument("path", help="External folder or Markdown file path")
+    m_add.add_argument("--context", default="", help="Optional scope description summarizing what lives in this mount")
     m_add.add_argument("--repo", action="store_true", help="Save to <root>/.agents/mounts.json instead of global ~/.config/organon/mounts.json")
     m_add.add_argument("--root", help="Repository root path when using --repo")
 
@@ -187,7 +190,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if act == "add":
             repo_r = OrganonTree.resolve_root(args.root) if args.repo else None
             try:
-                spec = add_mount(args.branch, args.alias, args.path, repo_root=repo_r)
+                spec = add_mount(args.branch, args.alias, args.path, repo_root=repo_r, context=args.context)
             except ValueError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 1
@@ -212,7 +215,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         if getattr(args, "json", False):
             print(
                 json.dumps(
-                    [{"branch": m.branch, "alias": m.alias, "path": str(m.path), "scope": m.scope, "exists": m.path.exists()} for m in mounts],
+                    [
+                        {
+                            "branch": m.branch,
+                            "alias": m.alias,
+                            "path": str(m.path),
+                            "scope": m.scope,
+                            "context": m.context,
+                            "exists": m.path.exists(),
+                        }
+                        for m in mounts
+                    ],
                     indent=2,
                     ensure_ascii=False,
                 )
@@ -224,7 +237,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Organon Active Mounts ({len(mounts)}):")
         for m in mounts:
             status = "ok" if m.path.exists() else "MISSING"
-            print(f"  - [{m.scope:<6}] {m.branch:<6} {m.alias:<16} ({status}) -> {m.path}")
+            ctx_note = f" — {m.context}" if m.context else ""
+            print(f"  - [{m.scope:<6}] {m.branch:<6} {m.alias:<16} ({status}) -> {m.path}{ctx_note}")
         return 0
 
     if args.command == "slim":
@@ -304,9 +318,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         for br, cnt in ov["branches"].items():  # type: ignore[union-attr]
             print(f"  ├── {br}://   {cnt} leaves")
+        mount_contexts = ov.get("mount_contexts") or []
+        if mount_contexts:
+            print("Mount contexts:")
+            for mc in mount_contexts:  # type: ignore[union-attr]
+                print(f"  - [{mc['scope']}] {mc['branch']}:{mc['alias']} — {mc['context']}")
         return 0
 
     if args.command == "search":
+        all_q = [q.strip() for q in ([args.query] + list(args.queries or [])) if q and q.strip()]
+        if not all_q:
+            print("Error: provide a positional query or at least one --query / -q flag.", file=sys.stderr)
+            return 2
         hits = tree.search(
             args.query,
             branch=args.branch,
@@ -316,9 +339,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             tags=args.tags or None,
             path_prefix=args.path_prefix,
             since_days=args.since_days,
+            queries=args.queries or None,
         )
         mode_tag = f" [mode={args.mode}]" if args.mode != "retrieval" else ""
-        print(f"Matched {len(hits)} leaf(s) for '{args.query}'{mode_tag}:")
+        q_label = " | ".join(dict.fromkeys(all_q))
+        print(f"Matched {len(hits)} leaf(s) for '{q_label}'{mode_tag}:")
         for score, node in hits:
             print(f"  [{score:3d}] {node.uri}")
             if node.summary:
@@ -333,6 +358,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 session_id=args.session,
                 record_hebbian=not args.no_record,
                 offset=args.offset,
+                outline=args.outline,
             )
             if node is None:
                 print(rendered, file=sys.stderr)
@@ -345,6 +371,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             session_id=args.session,
             record_hebbian=not args.no_record,
             offset=args.offset,
+            outline=args.outline,
         )
         print(rendered)
         return 0 if nodes else 1

@@ -29,11 +29,16 @@ MCP_TOOLS = [
     },
     {
         "name": "organon_search",
-        "description": "L1 sparse search across all 5 branches (skill, doc, rule, mcp, memory) or one specific branch. Supports `mode` (`retrieval` broad recall vs `qa` precision-first) and optional `tags`/`path_prefix`/`since_days` filters.",
+        "description": "L1 sparse search across all 5 branches (skill, doc, rule, mcp, memory) or one specific branch. Supports multi-subquery RRF fusion (`queries`), `mode` (`retrieval` broad recall vs `qa` precision-first), and optional `tags`/`path_prefix`/`since_days` filters.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Search keywords or phrase (English or Chinese)."},
+                "query": {"type": "string", "description": "Search keywords or phrase (English or Chinese). Optional when `queries` is provided."},
+                "queries": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional synonym/bilingual sub-queries (up to 6) fused via Reciprocal Rank Fusion (k=20).",
+                },
                 "branch": {
                     "type": "string",
                     "enum": ["skill", "doc", "rule", "mcp", "memory"],
@@ -60,12 +65,11 @@ MCP_TOOLS = [
                 "root": {"type": "string", "description": "Optional repository root path."},
                 "limit": {"type": "integer", "description": "Maximum results (default 8)."},
             },
-            "required": ["query"],
         },
     },
     {
         "name": "organon_activate",
-        "description": "L2 activate one leaf (`uri`) or batch-activate multiple leaves (`uris`, 1-10 items) in one round, fire Hebbian co-activation, and return content plus deduplicated lateral synapses & immune antibodies.",
+        "description": "L2 activate one leaf (`uri`) or batch-activate multiple leaves (`uris`, 1-10 items) in one round, fire Hebbian co-activation, and return content (or compact L1.5 heading TOC when `outline=true`) plus deduplicated lateral synapses & immune antibodies.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -78,6 +82,7 @@ MCP_TOOLS = [
                 "root": {"type": "string", "description": "Optional repository root path."},
                 "session_id": {"type": "string", "description": "Session key for Hebbian co-activation (default 'mcp')."},
                 "offset": {"type": "integer", "description": "Optional 1-based starting line offset for paginated leaves (default 1)."},
+                "outline": {"type": "boolean", "description": "If true, return a compact L1.5 Markdown heading outline with line ranges and `#heading` URIs instead of body lines."},
             },
         },
     },
@@ -255,9 +260,16 @@ def handle_rpc_request(
             ]
             for br, cnt in ov["branches"].items():  # type: ignore[union-attr]
                 lines.append(f"- `{br}://` : {cnt} leaves")
+            mount_contexts = ov.get("mount_contexts") or []
+            if mount_contexts:
+                lines.append("Mount contexts:")
+                for mc in mount_contexts:  # type: ignore[union-attr]
+                    lines.append(f"- `{mc['branch']}://mount/{mc['alias']}/` [{mc['scope']}] — {mc['context']}")
             text = "\n".join(lines)
         elif tool_name == "organon_search":
             q = str(args.get("query") or "")
+            raw_queries = args.get("queries")
+            queries = [str(x) for x in raw_queries] if isinstance(raw_queries, list) else None
             br = args.get("branch")
             limit = int(args.get("limit") or 8)
             mode = str(args.get("mode") or "retrieval")
@@ -274,15 +286,19 @@ def handle_rpc_request(
                 tags=tags,
                 path_prefix=path_prefix,
                 since_days=since_days,
+                queries=queries,
             )
             mode_tag = f" [mode={mode}]" if mode != "retrieval" else ""
-            lines = [f"Found {len(hits)} leaf(s) matching '{q}'{mode_tag}:"]
+            label_parts = [s.strip() for s in ([q] + list(queries or [])) if s and s.strip()]
+            q_label = " | ".join(dict.fromkeys(label_parts)) or q
+            lines = [f"Found {len(hits)} leaf(s) matching '{q_label}'{mode_tag}:"]
             for score, node in hits:
                 lines.append(f"- [{score}] `{node.uri}` — {node.title}: {node.summary}")
             text = "\n".join(lines)
         elif tool_name == "organon_activate":
             sid = str(args.get("session_id") or "mcp")
             offset = int(args.get("offset") or 1)
+            outline = bool(args.get("outline"))
             raw_uris = args.get("uris")
             if isinstance(raw_uris, list) and raw_uris:
                 uri_list = [str(u) for u in raw_uris if str(u or "").strip()]
@@ -290,11 +306,13 @@ def handle_rpc_request(
                     single = str(args.get("uri")).strip()
                     if single and single not in uri_list:
                         uri_list.insert(0, single)
-                _, rendered, _ = tree.activate_batch(uri_list, root=root, session_id=sid, offset=offset)
+                _, rendered, _ = tree.activate_batch(
+                    uri_list, root=root, session_id=sid, offset=offset, outline=outline
+                )
                 text = rendered
             else:
                 uri = str(args.get("uri") or "")
-                _, rendered, _ = tree.activate(uri, root=root, session_id=sid, offset=offset)
+                _, rendered, _ = tree.activate(uri, root=root, session_id=sid, offset=offset, outline=outline)
                 text = rendered
         elif tool_name == "organon_synapses":
             uri = args.get("uri")

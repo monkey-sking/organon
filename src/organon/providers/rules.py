@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Tuple
 
 from ..models import LeafNode
 from ..mounts import load_mounts, mounts_for_branch, walk_markdown_files
-from .text_utils import parse_frontmatter, score_text, tokenize_query
+from .text_utils import parse_frontmatter, parse_frontmatter_list, score_text, tokenize_query
 
 MAX_RULE_LINES = 200
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
@@ -159,6 +159,7 @@ class RulesProvider:
             if not desc:
                 first_lines = [ln.strip() for ln in body.splitlines() if ln.strip() and not ln.startswith("#")]
                 desc = first_lines[0] if first_lines else rel_key
+            tags = [t.lstrip("#") for t in parse_frontmatter_list(meta.get("tags", "")) if t.lstrip("#")]
             summary = f"[{trig}] {desc}"[:180]
             node = LeafNode(
                 uri=f"rule://{rel_key}",
@@ -166,6 +167,7 @@ class RulesProvider:
                 title=rel_key,
                 summary=summary,
                 path=str(fp),
+                tags=tags,
             )
             items[rel_key] = (node, fp, text)
         return items
@@ -185,7 +187,15 @@ class RulesProvider:
         scored: List[Tuple[int, LeafNode]] = []
         for node, _fp, body in collected.values():
             leaves.append(node)
-            s = score_text(terms, cjk_chars, phrase, node.title, body)
+            alias_text = ""
+            if body.startswith("---"):
+                meta, _ = parse_frontmatter(body)
+                alias_terms = parse_frontmatter_list(meta.get("aliases", "")) + parse_frontmatter_list(
+                    meta.get("keywords", "")
+                )
+                alias_text = " ".join(alias_terms)
+            score_title = f"{node.title} {alias_text}".strip() if alias_text else node.title
+            s = score_text(terms, cjk_chars, phrase, score_title, body)
             if s > 0:
                 scored.append((s, node))
         scored.sort(key=lambda item: item[0], reverse=True)
@@ -200,6 +210,7 @@ class RulesProvider:
         target: str,
         root: Optional[pathlib.Path] = None,
         offset: int = 1,
+        outline: bool = False,
     ) -> Optional[Tuple[LeafNode, str]]:
         if "#" in target:
             rel_key, heading_q = target.split("#", 1)
@@ -214,6 +225,24 @@ class RulesProvider:
         lines = content.splitlines()
         total = len(lines)
         rel_offset = max(1, int(offset))
+
+        if outline:
+            sections = _split_rule_headings(lines)
+            if not sections:
+                out = (
+                    f"# Outline: {rel_key} ({total} lines)\nPath: {fp}\n\n"
+                    f"_(No Markdown headings found — activate `rule://{rel_key}` with offset=1 "
+                    f"to read L1-L{min(total, MAX_RULE_LINES)}.)_"
+                )
+                return base_node, out
+            toc_lines = [
+                f"# Outline: {rel_key} ({total} lines, {len(sections)} section(s))",
+                f"Path: {fp}",
+                "",
+            ]
+            for s_ln, e_ln, sec_title in sections:
+                toc_lines.append(f"- L{s_ln}-L{e_ln} ({e_ln - s_ln + 1}L) `rule://{rel_key}#{sec_title}` — {sec_title}")
+            return base_node, "\n".join(toc_lines)
 
         if heading_q:
             sections = _split_rule_headings(lines)
@@ -235,6 +264,7 @@ class RulesProvider:
                 path=str(fp),
                 start_line=s_ln,
                 end_line=e_ln,
+                tags=list(base_node.tags),
             )
             out = f"# Rule: {rel_key}#{sec_title} (L{s_ln}-L{e_ln} of {total})\nPath: {fp}\n\n{sliced}"
             if e_ln < sec_end:

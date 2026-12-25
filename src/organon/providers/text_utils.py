@@ -51,6 +51,26 @@ def parse_frontmatter(content: str) -> Tuple[Dict[str, str], str]:
     return meta, body
 
 
+def parse_frontmatter_list(raw: str) -> List[str]:
+    """Parse a YAML inline list (`[a, b, "c"]`) or comma-separated string into deduplicated items."""
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    items: List[str] = []
+    seen = set()
+    for part in text.split(","):
+        cleaned = part.strip().strip("\"'").strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            items.append(cleaned)
+    return items
+
+
 def tokenize_query(query: str) -> Tuple[List[str], List[str], str]:
     q_lower = query.strip().lower()
     terms: List[str] = []

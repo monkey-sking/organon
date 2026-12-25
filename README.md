@@ -276,7 +276,7 @@ orgn slim --restore --backup-id <id>
 Mount external Obsidian vaults, shared rules, retro folders, memory stores, or skill libraries without copying files. Global mounts live in `~/.config/organon/mounts.json` (visible across all `--root` repos); pass `--repo` to scope a mount to `<root>/.agents/mounts.json`.
 
 ```bash
-orgn mount add doc vault ~/Obsidian/Vault
+orgn mount add doc vault ~/Obsidian/Vault --context "Architecture notes & ADRs"
 orgn mount add memory mnemon ~/mnemon/hot
 orgn mount add rule dsh ~/.dsh/rules
 orgn mount add retro retros ~/retros/candidates
@@ -296,11 +296,12 @@ orgn --version
 # L0: Inspect cortical tree leaf counts, mounts & persisted synapses (/tmp probe roots auto-isolated)
 orgn tree --root /path/to/repo
 
-# L1: Sparse FTS5 BM25 hybrid search across all 5 branches (active --root + global mounts)
-orgn search "auth token" --root /path/to/repo --limit 8
+# L1: Sparse FTS5 BM25 hybrid search (supports -q/--query RRF multi-subquery fusion & frontmatter aliases/keywords/tags)
+orgn search "auth token" -q "鉴权" --query "session" --root /path/to/repo --limit 8
 orgn search "architecture" --branch doc --mode qa --tag auth --path-prefix docs/ --since-days 30 --root /path/to/repo
 
-# L2: Activate one or more bounded leaf sections (supports mount URIs, symlinks, --offset pagination & --no-record)
+# L1.5 / L2: Compact heading outline (--outline) or bounded leaf sections (fuzzy URI hints on 404, --offset, --no-record)
+orgn activate "doc://docs/architecture.md" --outline --root /path/to/repo
 orgn activate "doc://docs/architecture.md#Auth" --root /path/to/repo --session auth-fix --offset 1
 orgn activate "doc://mount/vault/architecture.md#Sync" --root /path/to/repo --no-record
 
@@ -351,7 +352,7 @@ orgn ui service status   # background service control: install|status|restart|un
 
 Launches a zero-dependency local web console (`127.0.0.1`, EN/ZH & Light/Dark/Auto themes) with three tabs:
 
-- **Knowledge Map (2D & Three.js 3D WebGL)**: Seamless **`2D / 3D`** toggle powered by a tree-shaken offline Three.js r187 bundle (zero external CDNs, automatic 2D fallback) with two 3D spatial topologies — **🌌 Galaxy** (3D force-directed neural constellation) and **🧬 Strata** (3-tier cortical layers: *Rules & Immune Shields* → *Docs & Skills* → *Memory & MCP*) — plus 3D neural discharge bolts & shockwave rings, closeness-weighted filaments (`✦ ×N` midpoint badges), a **collapsible scope-grouped directory sidebar**, dynamic collision-free Retina LOD labels, **Real Firing Replay** (`15m` / `30m` / `2h` / `24h` / `All` + session filter), Timelapse growth animation, and a slide-over **Content Inspector Drawer**.
+- **Knowledge Map (2D & Three.js 3D WebGL)**: Seamless **`2D / 3D`** toggle powered by a tree-shaken offline Three.js r187 bundle (zero external CDNs, automatic 2D fallback) with **🌌 Galaxy** and **🧬 Strata** (3-tier cortical layers) topologies, 3D neural discharge bolts & shockwave rings, closeness-weighted filaments (`✦ ×N` badges), **`📌` node pinning, `1-hop / 2-hop` neighborhood isolation & shortest-path pathfinding**, a collapsible scope-grouped sidebar, Retina LOD labels, **Real Firing Replay** (`15m`/`30m`/`2h`/`24h`/`All`), Timelapse growth, and a slide-over **Content Inspector Drawer**.
 - **Live Flow**: Langfuse-style **master-detail trace stream** powered by SQLite WAL SSE (`/api/events`), showing deduplicated `activate` / `recall` / `checkpoint` events on the left and a 3-part Context Inspector (trigger metadata, auto-recalled synapses & `🛡️` shields, live slice preview & 0-token gates) on the right.
 - **Distill**: Upward distillation workbench with the 5-layer ladder, **automatic cross-session Hebbian promotion** (`>= 5x` across `>= 3` sessions, with one-click Undo & manual Promote), **Unguarded Retro Guard Bar**, **Active Immune Antibodies Inventory** (inspect / unbind), **AMH Cross-AI Corrections Stream**, and **Sleep Prune**.
 
@@ -379,7 +380,7 @@ Keep **only `organon`** in your host's `mcp_config.json`:
 ```
 
 - When `~/.config/mcp-meta/servers.json` exists (or `--with-proxy` is passed), `organon serve` exposes all 7 context meta-tools **plus** the 2 upstream MCP lazy proxy tools (`mcp_tools`, `mcp_call`) in a single process:
-  - `organon_tree`, `organon_search`, `organon_activate` (supports `offset`), `organon_synapses` (supports `connect_to`, `kind="explicit"|"antibody"`, `disconnect`, `reason`, `guard`), `organon_role`, `organon_prune` (supports `min_weight`, `session`, `prune_orphans`), `organon_distill`.
+  - `organon_tree` (includes mount `--context` annotations), `organon_search` (supports `queries` RRF fusion), `organon_activate` (supports `offset` & `outline`), `organon_synapses` (supports `connect_to`, `kind="explicit"|"antibody"`, `disconnect`, `reason`, `guard`), `organon_role`, `organon_prune` (supports `min_weight`, `session`, `prune_orphans`), `organon_distill`.
 - If you already run Magpie Hub separately, `organon serve` (or `--no-proxy`) exposes only the 7 context meta-tools without tool-name collisions.
 
 ### 7. Custom Repository Roles (`<repo>/.agents/roles.json`)
