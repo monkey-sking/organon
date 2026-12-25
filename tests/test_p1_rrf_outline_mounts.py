@@ -6,10 +6,13 @@ import io
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from organon.cli import main as cli_main
 from organon.mcp_server import MCP_TOOLS, handle_rpc_request

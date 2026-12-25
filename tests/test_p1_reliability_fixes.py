@@ -8,12 +8,15 @@ import json
 import os
 import pathlib
 import shlex
+import sys
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Tuple
 from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from organon.amh_bridge import amh_record
 from organon.cli import main as cli_main

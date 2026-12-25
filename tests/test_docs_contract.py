@@ -7,8 +7,11 @@ import ast
 import pathlib
 import re
 import shlex
+import sys
 import unittest
 from typing import Dict, List, Set, Tuple
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from organon.cli import build_parser
 from organon.providers.docs import DOC_ROOT_NAMES, MONOREPO_CONTAINERS

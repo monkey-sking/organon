@@ -6,12 +6,15 @@ import json
 import os
 import pathlib
 import sqlite3
+import sys
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List
 from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from organon.amh_bridge import (
     _bootstrap_path,

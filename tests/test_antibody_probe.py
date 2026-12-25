@@ -6,9 +6,12 @@ import hashlib
 import io
 import json
 import pathlib
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from organon.cli import main as cli_main
 from organon.probe import main as probe_main, probe_antibody

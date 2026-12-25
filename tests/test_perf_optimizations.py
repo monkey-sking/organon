@@ -8,12 +8,15 @@ import json
 import pathlib
 import re
 import sqlite3
+import sys
 import tempfile
 import threading
 import unittest
 from contextlib import contextmanager
 from typing import Dict, List, Optional, Tuple
 from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from organon import immune as immune_mod
 from organon import synapse as synapse_mod

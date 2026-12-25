@@ -7,12 +7,15 @@ import json
 import os
 import pathlib
 import sqlite3
+import sys
 import tempfile
 import time
 import unittest
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import threading
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from organon.amh_bridge import amh_list_fleeting, amh_record
 from organon.cli import main as cli_main

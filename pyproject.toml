@@ -24,6 +24,10 @@ where = ["src"]
 [tool.setuptools.package-data]
 organon = ["ui_assets/*.html", "ui_assets/*.js"]
 
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
 [project.urls]
 Homepage = "https://github.com/monkey-sking/organon"
 Repository = "https://github.com/monkey-sking/organon"
