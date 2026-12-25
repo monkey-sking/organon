@@ -17,8 +17,22 @@ import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 from .amh_bridge import resolve_amh_dir
+from .immune import SOURCE_FILE_RE
 from .mounts import load_mounts
 from .synapse import SynapseGraph
+
+TRANSIENT_IGNORED_DIRS = frozenset(
+    {
+        ".git",
+        "node_modules",
+        ".venv",
+        "__pycache__",
+        "brain",
+        "scratch",
+        "tmp",
+        ".pytest_cache",
+    }
+)
 
 RULE_FILENAMES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md", "CODEBUDDY.md", "BOOTSTRAP.md"}
 FILE_TOOLS = {
@@ -209,30 +223,31 @@ def infer_uri_from_hook_event(
             if mount_uri:
                 return mount_uri, rp.name, str(cwd or "")
 
-        # Rules inside repo or host directories
-        parts_lower = [x.lower() for x in rp.parts]
+        # Rules or Markdown documentation inside workspace only (never fabricate out-of-workspace basenames)
+        if cwd is None:
+            return None
+        try:
+            rel_path = rp.relative_to(cwd)
+        except ValueError:
+            return None
+        rel_dir_parts = {seg.lower() for seg in rel_path.parts[:-1]}
+        if rel_dir_parts & TRANSIENT_IGNORED_DIRS:
+            return None
+        rel = rel_path.as_posix()
+
+        # Rules inside repo
+        parts_lower = [x.lower() for x in rel_path.parts]
         if rp.name in RULE_FILENAMES or (
             rp.suffix.lower() in (".md", ".mdc")
             and any(seg in parts_lower for seg in ("rules", ".cursor"))
         ):
-            rel = _rel_to(rp, cwd)
-            return f"rule://{rel}", rp.name, str(cwd or "")
+            return f"rule://{rel}", rp.name, str(cwd)
 
         # Markdown documentation inside workspace
         if rp.suffix.lower() in (".md", ".mdx"):
-            rel = _rel_to(rp, cwd)
-            return f"doc://{rel}", rp.name, str(cwd or "")
+            return f"doc://{rel}", rp.name, str(cwd)
 
     return None
-
-
-def _rel_to(path: pathlib.Path, base: Optional[pathlib.Path]) -> str:
-    if base is not None:
-        try:
-            return path.relative_to(base).as_posix()
-        except ValueError:
-            pass
-    return path.name
 
 
 def run_tap_from_stdin(
@@ -338,7 +353,36 @@ _RECALL_STOPWORDS_CJK = {
     "想要", "希望", "准备", "打算", "虽然", "不过", "而且", "只要", "只有",
     "除了", "包括", "以及", "之类", "项目", "几个", "几篇", "部分", "方面",
     "情况", "整体", "具体", "主要", "重点",
+    "感觉", "有时候", "有时", "突然", "放大", "缩小", "修改", "补充",
+    "调研", "根据", "看有", "去调", "有什",
 }
+
+_RECALL_STOPPHRASES_CJK: Tuple[str, ...] = tuple(
+    sorted(
+        {
+            "这个项目",
+            "那个项目",
+            "根据你自己",
+            "你自己",
+            "感觉有时候",
+            "有时候",
+            "有什么可以",
+            "可以优化",
+            "优化修改",
+            "修改和补充",
+            "和补充",
+            "去调研下",
+            "调研下",
+        },
+        key=len,
+        reverse=True,
+    )
+)
+_RECALL_STOPPHRASE_RE = re.compile("|".join(re.escape(p) for p in _RECALL_STOPPHRASES_CJK))
+_RECALL_STOPWORD_CJK_RE = re.compile(
+    "|".join(re.escape(w) for w in sorted(_RECALL_STOPWORDS_CJK, key=len, reverse=True))
+)
+_RECALL_CJK_GLUE_RE = re.compile(r"[的了着过吗呢吧啊和与或把被让给在去会要下]+")
 
 _ANTIBODY_GENERIC_EN = _RECALL_STOPWORDS_EN | {
     "never", "always", "first", "before", "after", "must", "based", "local",
@@ -393,14 +437,22 @@ def _extract_recall_signals(prompt: str) -> Tuple[List[str], List[str]]:
     for run in _CJK_RUN_RE.findall(pl):
         if len(run) < 2:
             continue
-        if len(run) == 2:
-            if run not in _RECALL_STOPWORDS_CJK and run not in cjk_terms:
-                cjk_terms.append(run)
-        else:
-            for i in range(len(run) - 1):
-                bg = run[i : i + 2]
-                if bg not in _RECALL_STOPWORDS_CJK and bg not in cjk_terms:
-                    cjk_terms.append(bg)
+        cleaned_run = _RECALL_STOPPHRASE_RE.sub(" ", run)
+        cleaned_run = _RECALL_STOPWORD_CJK_RE.sub(" ", cleaned_run)
+        for seg in cleaned_run.split():
+            for chunk in _RECALL_CJK_GLUE_RE.split(seg):
+                if len(chunk) < 2 or chunk in _RECALL_STOPWORDS_CJK:
+                    continue
+                if len(chunk) == 2:
+                    if chunk not in cjk_terms:
+                        cjk_terms.append(chunk)
+                else:
+                    if len(chunk) in (3, 4) and chunk not in cjk_terms:
+                        cjk_terms.append(chunk)
+                    for i in range(len(chunk) - 1):
+                        bg = chunk[i : i + 2]
+                        if bg not in _RECALL_STOPWORDS_CJK and bg not in cjk_terms:
+                            cjk_terms.append(bg)
     return en_words, cjk_terms
 
 
@@ -535,8 +587,7 @@ def _evaluate_recall_candidate(
         if sc < floor:
             return False
         return (
-            (header_hits >= 2 and identity_hits >= 1)
-            or header_hits >= 3
+            (identity_hits >= 1 and (header_hits >= 2 or total_hits >= 3))
             or (strong_stem_part_match and total_hits >= 2)
         )
 
@@ -569,15 +620,33 @@ def _evaluate_recall_candidate(
     return header_hits >= 2 or (identity_hits >= 1 and total_hits >= 2)
 
 
+def _extract_source_filenames(text: str) -> List[str]:
+    """Extract unique lowercase source filenames (e.g. `ui_server.py`, `index.html`) from text."""
+    seen: List[str] = []
+    for m in SOURCE_FILE_RE.finditer(text or ""):
+        fname = m.group(0).lower()
+        if fname not in seen:
+            seen.append(fname)
+    return seen
+
+
+def _has_exact_filename(text_lower: str, fname: str) -> bool:
+    if not fname:
+        return False
+    return re.search(rf"(?<![a-z0-9_.-]){re.escape(fname)}(?![a-z0-9_.-])", text_lower) is not None
+
+
 def _match_persisted_antibodies(
     syn: SynapseGraph,
     prompt: str,
     en_signals: List[str],
     matched_leaf_uris: List[str],
     limit: int = 2,
+    source_files: Optional[List[str]] = None,
 ) -> List[Tuple[str, str, str]]:
-    """Match persisted 🛡️ antibodies via either matched leaf URIs or direct domain tokens."""
+    """Match persisted 🛡️ antibodies via matched leaf URIs, source filenames, or direct domain tokens."""
     pl = prompt.lower()
+    prompt_files = source_files if source_files is not None else _extract_source_filenames(prompt)
     matched_set = set(matched_leaf_uris)
     for u in matched_leaf_uris:
         if "#" in u:
@@ -604,6 +673,11 @@ def _match_persisted_antibodies(
         score = 0
         if src in matched_set:
             score += 6
+
+        haystack_l = f"{src} {tgt} {reason}".lower()
+        file_hits = [fn for fn in prompt_files if _has_exact_filename(haystack_l, fn)]
+        if file_hits:
+            score += 6 * len(file_hits)
 
         slug = src.split("://", 1)[-1].split("#", 1)[0].strip().lower()
         slug_parts = [p for p in re.split(r"[^a-z0-9]+", slug) if len(p) >= 4 and p not in _ANTIBODY_GENERIC_EN]
@@ -705,15 +779,16 @@ def run_hook_recall(
             return 0, "{}"
 
         clean_prompt = _strip_urls_for_recall(prompt)
+        prompt_source_files = _extract_source_filenames(clean_prompt)
         en_signals, cjk_signals = _extract_recall_signals(prompt)
         all_signals = en_signals + cjk_signals
         clean_query = " ".join(all_signals).strip()
 
-        antibodies = (
+        raw_antibodies = (
             scan_retro_antibodies(
                 r,
                 clean_query,
-                limit=2,
+                limit=6 if prompt_source_files else 2,
                 home=tree.home,
                 mounts_path=tree.mounts_path,
                 include_global_mounts=tree.include_global_mounts,
@@ -721,11 +796,28 @@ def run_hook_recall(
             if clean_query
             else []
         )
+        if prompt_source_files and raw_antibodies:
+            def _ab_file_boost(ab: Any) -> int:
+                hay = f"{getattr(ab, 'source_uri', '')} {getattr(ab, 'target_uri', '')} {getattr(ab, 'reason', '')}".lower()
+                return sum(1 for fn in prompt_source_files if _has_exact_filename(hay, fn))
+
+            antibodies = sorted(
+                raw_antibodies,
+                key=lambda ab: (_ab_file_boost(ab), float(getattr(ab, "weight", 0.0))),
+                reverse=True,
+            )[:2]
+        else:
+            antibodies = raw_antibodies[:2]
 
         strong_hits = []
+        seen_base_uris: Dict[str, int] = {}
+        max_per_doc = 1
         if clean_query:
             hits = tree.search(clean_query, root=r, limit=max(limit, 8))
             for sc, lf in hits:
+                base_uri = str(lf.uri).split("#", 1)[0]
+                if seen_base_uris.get(base_uri, 0) >= max_per_doc:
+                    continue
                 if _evaluate_recall_candidate(
                     sc,
                     lf,
@@ -735,6 +827,7 @@ def run_hook_recall(
                     min_score=min_score,
                 ):
                     strong_hits.append((sc, lf))
+                    seen_base_uris[base_uri] = seen_base_uris.get(base_uri, 0) + 1
                 if len(strong_hits) >= limit:
                     break
 
@@ -744,6 +837,7 @@ def run_hook_recall(
             en_signals,
             [lf.uri for _, lf in strong_hits],
             limit=2,
+            source_files=prompt_source_files,
         )
 
         if not antibodies and not persisted_abs and not strong_hits:

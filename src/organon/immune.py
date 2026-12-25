@@ -57,7 +57,7 @@ GUARD_RE = re.compile(
     r"(?:check|verify|gate|lint|test)-[A-Za-z0-9_.-]+\.(?:py|sh|js|ts))"
 )
 SOURCE_FILE_RE = re.compile(
-    r"\b([A-Za-z0-9_+.-]+)\.(?:py|ts|tsx|js|rs|go|swift|sh|rb|java|kt|c|cpp)\b"
+    r"\b([A-Za-z0-9_+.-]+)\.(?:py|ts|tsx|js|rs|go|swift|sh|rb|java|kt|c|cpp|html|css|vue|svelte|sql)\b"
 )
 MARKER_KEYWORDS = (
     "真实根因",

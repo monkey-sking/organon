@@ -38,6 +38,10 @@ AUTO_PROMOTE_EXCLUDED_URIS = frozenset(
         "memory://bootstrap",
         "memory://BOOTSTRAP.md",
         "memory://MEMORY.md",
+        "memory://pre-compact",
+        "mcp://organon",
+        "mcp://mcp-meta",
+        "mcp://magpie",
         "rule://global/GEMINI.md",
         "rule://global/CLAUDE.md",
         "rule://global/codex/AGENTS.md",
@@ -46,6 +50,13 @@ AUTO_PROMOTE_EXCLUDED_URIS = frozenset(
         "rule://global/opencode/AGENTS.md",
     }
 )
+HUB_DEGREE_THRESHOLD = 12
+
+
+def _dampen_hub_weight(weight: float, target_deg: int, threshold: int = HUB_DEGREE_THRESHOLD) -> float:
+    if target_deg <= threshold:
+        return weight
+    return weight * (math.log1p(threshold) / math.log1p(target_deg))
 
 
 def _canonical_pair(uri_a: str, uri_b: str) -> tuple[str, str]:
@@ -1318,6 +1329,18 @@ class SynapseGraph:
         return " ".join(parts)
 
     @staticmethod
+    def _leaf_fts_digest(lf: LeafNode) -> str:
+        h = hashlib.sha1()
+        h.update(lf.uri.encode("utf-8", errors="ignore"))
+        h.update(b"\x1f")
+        h.update(lf.branch.encode("utf-8", errors="ignore"))
+        h.update(b"\x1f")
+        h.update(lf.title.encode("utf-8", errors="ignore"))
+        h.update(b"\x1f")
+        h.update(lf.summary.encode("utf-8", errors="ignore"))
+        return h.hexdigest()[:12]
+
+    @staticmethod
     def _leaves_fts_digest(leaves: Sequence[LeafNode]) -> str:
         h = hashlib.sha1()
         for lf in sorted(leaves, key=lambda x: x.uri):
@@ -1331,45 +1354,101 @@ class SynapseGraph:
             h.update(b"\x1e")
         return h.hexdigest()
 
-    def sync_fts_leaves(self, leaves: Sequence[LeafNode]) -> bool:
-        """Refresh the local zero-dependency SQLite FTS5 index only when leaves actually changed.
-
-        Returns True if `leaf_fts` was rewritten, False if skipped (zero disk writes).
-        """
-        digest = self._leaves_fts_digest(leaves)
+    @staticmethod
+    def _load_fts_uri_digests(conn: sqlite3.Connection) -> Tuple[bool, Dict[str, str]]:
+        row = conn.execute(
+            "SELECT value FROM kv_meta WHERE key = 'fts_uri_digests'"
+        ).fetchone()
+        if row is None:
+            return False, {}
         try:
-            with self._connect() as conn:
-                row = conn.execute(
-                    "SELECT value FROM kv_meta WHERE key = 'fts_leaves_digest'"
+            parsed = json.loads(str(row["value"]))
+            if isinstance(parsed, dict):
+                return True, {str(k): str(v) for k, v in parsed.items()}
+        except (ValueError, TypeError):
+            pass
+        return False, {}
+
+    def sync_fts_leaves(self, leaves: Sequence[LeafNode]) -> bool:
+        """Incrementally sync the local zero-dependency SQLite FTS5 index without multi-repo thrashing.
+
+        Returns True only when `leaf_fts` rows were actually inserted or updated, False otherwise (0 writes).
+        """
+        batch_leaves: Dict[str, LeafNode] = {}
+        incoming_digests: Dict[str, str] = {}
+        for lf in leaves:
+            batch_leaves[lf.uri] = lf
+            incoming_digests[lf.uri] = self._leaf_fts_digest(lf)
+        batch_digest = self._leaves_fts_digest(list(batch_leaves.values()))
+
+        try:
+            with self._read_conn() as conn:
+                last_row = conn.execute(
+                    "SELECT value FROM kv_meta WHERE key = 'fts_last_batch_digest'"
                 ).fetchone()
-                if row is not None and str(row["value"]) == digest:
+                if last_row is not None and str(last_row["value"]) == batch_digest:
                     return False
+                had_uri_map, stored_digests = self._load_fts_uri_digests(conn)
+                if had_uri_map:
+                    has_changes = any(stored_digests.get(u) != d for u, d in incoming_digests.items())
+                    if not has_changes:
+                        return False
         except (sqlite3.OperationalError, OSError):
             pass
 
-        rows_data = [
-            (
-                lf.uri,
-                lf.branch,
-                lf.title,
-                lf.summary,
-                self._fts_tokenize(f"{lf.uri} {lf.title} {lf.summary}"),
-            )
-            for lf in leaves
-        ]
-
         def _op(conn: sqlite3.Connection) -> bool:
             try:
-                conn.execute("DELETE FROM leaf_fts")
-                conn.executemany(
-                    "INSERT INTO leaf_fts (uri, branch, title, summary, tokens) VALUES (?, ?, ?, ?, ?)",
-                    rows_data,
+                had_uri_map, stored_digests = self._load_fts_uri_digests(conn)
+                if not had_uri_map:
+                    conn.execute("DELETE FROM leaf_fts")
+                    to_delete: List[str] = []
+                    to_insert = list(batch_leaves.keys())
+                else:
+                    to_delete = [
+                        u for u, d in incoming_digests.items() if u in stored_digests and stored_digests[u] != d
+                    ]
+                    to_insert = [
+                        u for u, d in incoming_digests.items() if stored_digests.get(u) != d
+                    ]
+
+                if not to_insert and not to_delete and had_uri_map:
+                    return False
+
+                chunk_size = 500
+                for i in range(0, len(to_delete), chunk_size):
+                    chunk = to_delete[i : i + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    conn.execute(f"DELETE FROM leaf_fts WHERE uri IN ({placeholders})", chunk)
+
+                rows_data = [
+                    (
+                        batch_leaves[u].uri,
+                        batch_leaves[u].branch,
+                        batch_leaves[u].title,
+                        batch_leaves[u].summary,
+                        self._fts_tokenize(
+                            f"{batch_leaves[u].uri} {batch_leaves[u].title} {batch_leaves[u].summary}"
+                        ),
+                    )
+                    for u in to_insert
+                ]
+                if rows_data:
+                    conn.executemany(
+                        "INSERT INTO leaf_fts (uri, branch, title, summary, tokens) VALUES (?, ?, ?, ?, ?)",
+                        rows_data,
+                    )
+
+                merged_digests = dict(stored_digests)
+                merged_digests.update(incoming_digests)
+                conn.execute(
+                    "INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('fts_uri_digests', ?)",
+                    (json.dumps(merged_digests, ensure_ascii=False, separators=(",", ":")),),
                 )
                 conn.execute(
-                    "INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('fts_leaves_digest', ?)",
-                    (digest,),
+                    "INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('fts_last_batch_digest', ?)",
+                    (batch_digest,),
                 )
-                return True
+                return bool(rows_data or to_delete)
             except sqlite3.OperationalError:
                 return False
 
@@ -1541,6 +1620,27 @@ class SynapseGraph:
     ) -> List[str]:
         cutoff = ts - COACTIVATION_WINDOW_SEC
         sess_key = (session_id or "").strip() or "default"
+        prev_row = conn.execute(
+            """
+            SELECT uri, fired_ts
+            FROM activations
+            WHERE session_id = ?
+            ORDER BY fired_ts DESC, rowid DESC
+            LIMIT 1
+            """,
+            (session_id,),
+        ).fetchone()
+        if (
+            prev_row is not None
+            and str(prev_row["uri"]) == uri
+            and float(prev_row["fired_ts"]) >= cutoff
+        ):
+            conn.execute(
+                "INSERT INTO activations (session_id, uri, fired_ts) VALUES (?, ?, ?)",
+                (session_id, uri, ts),
+            )
+            return []
+
         wired: List[str] = []
         rows = conn.execute(
             """
@@ -1727,6 +1827,66 @@ class SynapseGraph:
         out.sort(key=lambda e: e.weight, reverse=True)
         return out
 
+    def _stored_edges_for_spread(self, uri: str, now: Optional[float] = None) -> List[SynapseEdge]:
+        ts = float(now if now is not None else time.time())
+        try:
+            with self._read_conn() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT source_uri, target_uri, kind, base_weight, coactivations, last_fired_ts, reason,
+                           COALESCE(auto_promoted_at, 0) AS auto_promoted_at
+                    FROM synapses
+                    WHERE source_uri = ? AND COALESCE(invalid_at, 0) = 0 AND kind != 'candidate_antibody'
+                    """,
+                    (uri,),
+                ).fetchall()
+                dampen_targets = list(
+                    dict.fromkeys(
+                        str(r["target_uri"])
+                        for r in rows
+                        if str(r["kind"]) == "hebbian"
+                        or (str(r["kind"]) == "explicit" and float(r["auto_promoted_at"] or 0.0) > 0.0)
+                    )
+                )
+                deg_map: Dict[str, int] = {}
+                if dampen_targets:
+                    placeholders = ",".join("?" for _ in dampen_targets)
+                    deg_rows = conn.execute(
+                        f"""
+                        SELECT source_uri, COUNT(*) AS deg
+                        FROM synapses
+                        WHERE source_uri IN ({placeholders})
+                          AND COALESCE(invalid_at, 0) = 0
+                          AND kind != 'candidate_antibody'
+                        GROUP BY source_uri
+                        """,
+                        dampen_targets,
+                    ).fetchall()
+                    deg_map = {str(dr["source_uri"]): int(dr["deg"]) for dr in deg_rows}
+        except (sqlite3.OperationalError, OSError):
+            return []
+        out: List[SynapseEdge] = []
+        for r in rows:
+            kind = str(r["kind"])
+            t_uri = str(r["target_uri"])
+            auto_ts = float(r["auto_promoted_at"] or 0.0)
+            decay = 1.0 if kind in ("antibody", "explicit") else _decay_factor(float(r["last_fired_ts"]), ts)
+            eff_w = float(r["base_weight"]) * decay
+            if kind == "hebbian" or (kind == "explicit" and auto_ts > 0.0):
+                eff_w = _dampen_hub_weight(eff_w, deg_map.get(t_uri, 0))
+            out.append(
+                SynapseEdge(
+                    source_uri=str(r["source_uri"]),
+                    target_uri=t_uri,
+                    kind=kind,
+                    weight=round(eff_w, 3),
+                    coactivations=int(r["coactivations"]),
+                    reason=str(r["reason"]),
+                )
+            )
+        out.sort(key=lambda e: e.weight, reverse=True)
+        return out
+
     def spread(
         self,
         uri: str,
@@ -1741,7 +1901,7 @@ class SynapseGraph:
         """Combine decayed persisted synapses + innate structural synapses and return top-K."""
         combined: Dict[str, SynapseEdge] = {}
 
-        for edge in self.stored_edges_for(uri, now=now):
+        for edge in self._stored_edges_for_spread(uri, now=now):
             combined[edge.target_uri] = edge
 
         if innate_index is not None:

@@ -593,6 +593,24 @@ def _scan_amh_corrections(tree: OrganonTree) -> List[Dict[str, str]]:
     return list(res["items"])
 
 
+_GLOBAL_OR_MOUNT_PREFIXES = (
+    "doc://mount/",
+    "rule://mount/",
+    "rule://global/",
+    "rule://host/",
+)
+
+
+def _is_uri_in_workspace(uri: str, valid_uris: Set[str]) -> bool:
+    """Return True if `uri` is global/mounted, non-doc/rule, or exists in workspace `valid_uris`."""
+    if not uri.startswith(("doc://", "rule://")):
+        return True
+    if uri.startswith(_GLOBAL_OR_MOUNT_PREFIXES):
+        return True
+    base = uri.split("#", 1)[0]
+    return uri in valid_uris or base in valid_uris
+
+
 def analyze_distillation(tree: OrganonTree, root: Optional[str | pathlib.Path] = None) -> Dict[str, object]:
     r = tree.resolve_root(root)
     syn = tree.synapses_for_root(r)
@@ -600,8 +618,25 @@ def analyze_distillation(tree: OrganonTree, root: Optional[str | pathlib.Path] =
     branches: Dict[str, int] = ov["branches"]  # type: ignore[assignment]
     roles = load_roles(r)
     retros = _scan_retros_for_distill(tree, r)
-    hebbian_candidates = syn.top_hebbian_edges(min_coactivations=2, limit=8)
-    auto_promoted = syn.recent_auto_promotions(limit=8)
+
+    valid_uris: Set[str] = set()
+    for lf in tree.all_known_leaves(r):
+        valid_uris.add(lf.uri)
+        if "#" in lf.uri:
+            valid_uris.add(lf.uri.split("#", 1)[0])
+
+    hebbian_candidates = [
+        e
+        for e in syn.top_hebbian_edges(min_coactivations=2, limit=40)
+        if _is_uri_in_workspace(e.source_uri, valid_uris)
+        and _is_uri_in_workspace(e.target_uri, valid_uris)
+    ][:8]
+    auto_promoted = [
+        ap
+        for ap in syn.recent_auto_promotions(limit=40)
+        if _is_uri_in_workspace(str(ap.get("source_uri") or ""), valid_uris)
+        and _is_uri_in_workspace(str(ap.get("target_uri") or ""), valid_uris)
+    ][:8]
     amh_corrections = _scan_amh_corrections(tree)
     amh_status = amh_bridge_status(home=tree.home)
     knowledge_hygiene = scan_knowledge_hygiene(tree, r)
