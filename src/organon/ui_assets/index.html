@@ -1228,7 +1228,114 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-top: 12px;
+    margin-top: 10px;
+  }
+  .star-card-tools {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: 10px;
+    padding-top: 9px;
+    border-top: 1px solid var(--line);
+  }
+  .ego-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .ego-pill {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-elevated);
+    color: var(--ink-sec);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+    white-space: nowrap;
+  }
+  .ego-pill:hover {
+    color: var(--ink);
+    background: var(--bg-subtle);
+  }
+  .ego-pill.active {
+    background: var(--accent-soft, rgba(56, 189, 248, 0.16));
+    border-color: var(--accent, #0284c7);
+    color: var(--accent, #0284c7);
+  }
+  .ego-pill.path-btn {
+    font-family: var(--sans);
+    font-size: 11px;
+  }
+  .ego-pill.path-btn.armed {
+    background: rgba(34, 211, 238, 0.18);
+    border-color: #06b6d4;
+    color: #0891b2;
+  }
+  [data-theme="dark"] .ego-pill.path-btn.armed {
+    color: #67e8f9;
+  }
+  .star-path-box {
+    margin-top: 8px;
+    padding: 7px 9px;
+    border-radius: 10px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--line-strong);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .star-path-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--ink-sec);
+  }
+  .star-path-clear {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--ink-ter);
+    font-size: 10.5px;
+    cursor: pointer;
+    padding: 0 3px;
+  }
+  .star-path-clear:hover { color: var(--ink); }
+  .star-path-chain {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+  }
+  .star-path-hop {
+    appearance: none;
+    border: 1px solid rgba(34, 211, 238, 0.45);
+    background: rgba(34, 211, 238, 0.10);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 10.5px;
+    font-weight: 560;
+    padding: 2px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .star-path-hop:hover {
+    background: rgba(34, 211, 238, 0.22);
+  }
+  .star-path-arrow {
+    color: var(--ink-ter);
+    font-size: 10px;
   }
   .mini-action-btn {
     appearance: none;
@@ -2503,6 +2610,7 @@
           <button type="button" class="cosmos-btn" id="repoFocusBtn"></button>
           <button type="button" class="cosmos-btn" id="timelapseBtn"></button>
           <button type="button" class="cosmos-btn" id="replayBtn"></button>
+          <button type="button" class="cosmos-btn" id="pinLayoutBtn" aria-pressed="false"></button>
           <button type="button" class="cosmos-btn" id="fitBtn" title="Reset Camera" aria-label="重置视角"><span aria-hidden="true">⌖</span></button>
           <button type="button" class="cosmos-btn" id="forcesBtn" title="Physics Forces" aria-label="物理参数设置"><span aria-hidden="true">⚙️</span></button>
         </div>
@@ -2538,6 +2646,14 @@
           </div>
           <div class="star-card-sub" id="starCardSub"></div>
           <div class="star-card-links" id="starCardLinks" style="display:none;"></div>
+          <div class="star-card-tools" id="starCardTools">
+            <div class="ego-pills" role="group" aria-label="Ego subgraph depth">
+              <button type="button" class="ego-pill" id="ego1Btn" data-ego="1" aria-pressed="false">1-hop</button>
+              <button type="button" class="ego-pill" id="ego2Btn" data-ego="2" aria-pressed="false">2-hop</button>
+            </div>
+            <button type="button" class="ego-pill path-btn" id="starPathBtn" aria-pressed="false"></button>
+          </div>
+          <div class="star-path-box" id="starPathBox" style="display:none;"></div>
           <div class="star-card-actions">
             <button type="button" class="mini-action-btn primary" id="starReadBtn"></button>
             <button type="button" class="mini-action-btn" id="starFlowBtn"></button>
@@ -2812,6 +2928,19 @@
       confirmPrune: "确认清理",
       confirmUnbind: "确认解绑",
       confirmUndo: "确认撤销",
+      pinLayoutOff: "📌 固定",
+      pinLayoutOn: "📌 已固定",
+      ariaPinLayout: "固定或解锁节点布局",
+      pinLayoutToastOn: "布局已固定，新事件脉冲将在静止星图上播放",
+      pinLayoutToastOff: "布局已解锁",
+      pathBtnIdle: "🔗 寻路",
+      pathBtnArmed: "🔗 点击目标星体…",
+      pathBtnClear: "清除路径",
+      pathNotFound: "两个节点之间暂无连通突触路径",
+      pathFoundToast: (hops) => `已找到 ${hops} 跳最短突触路径`,
+      pathChainLabel: (hops) => `最短路径 · ${hops} 跳`,
+      ariaEgoToggle: "孤立显示邻域子图",
+      ariaPathBtn: "查找两节点间最短突触路径",
       retroFixPrompt: (uri) => `请阅读复盘 ${uri}，为其中根因补充一个自动化 0-Token 门禁检查或单元测试，并在复盘文档中标注 Guard 字段。`
     },
     en: {
@@ -2999,6 +3128,19 @@
       confirmPrune: "Confirm Prune",
       confirmUnbind: "Confirm Unbind",
       confirmUndo: "Confirm Undo",
+      pinLayoutOff: "📌 Pin",
+      pinLayoutOn: "📌 Pinned",
+      ariaPinLayout: "Pin or unpin node layout",
+      pinLayoutToastOn: "Layout pinned; live pulses play over a stationary map",
+      pinLayoutToastOff: "Layout unpinned",
+      pathBtnIdle: "🔗 Path",
+      pathBtnArmed: "🔗 Click target…",
+      pathBtnClear: "Clear path",
+      pathNotFound: "No connected synapse path between these nodes",
+      pathFoundToast: (hops) => `Found ${hops}-hop shortest synapse path`,
+      pathChainLabel: (hops) => `Shortest path · ${hops} hops`,
+      ariaEgoToggle: "Isolate ego neighborhood subgraph",
+      ariaPathBtn: "Find shortest synapse path",
       retroFixPrompt: (uri) => `Please read retrospective ${uri}, add an automated 0-token gate check or unit test for its root cause, and record the Guard field in the retro document.`
     }
   };
@@ -3010,11 +3152,17 @@
     mapDim: localStorage.getItem("orgn_map_dim") || "3d",
     map3dLayout: localStorage.getItem("orgn_map_3d_layout") || "galaxy",
     autoRotate3d: localStorage.getItem("orgn_map_3d_rotate") === "1",
+    layoutPinned: localStorage.getItem("orgn_layout_pinned") === "1",
     webglAvailable: true,
     snapshot: null,
     activeFlow: null,
     selectedMapUri: "",
     hoveredMapUri: "",
+    egoHop: 0,
+    pathSourceUri: "",
+    pathHighlightUris: new Set(),
+    pathHighlightEdges: new Set(),
+    pathChain: [],
     mapFilter: "all",
     branchGroup: "all",
     mapQuery: "",
@@ -3410,7 +3558,11 @@
     $("dirToggleBtn").setAttribute("aria-label", tr.ariaDirToggle);
     $("mapSearch").setAttribute("aria-label", tr.ariaMapSearch);
     $("fitBtn").setAttribute("aria-label", tr.ariaFitBtn);
+    $("pinLayoutBtn").setAttribute("aria-label", tr.ariaPinLayout);
     $("forcesBtn").setAttribute("aria-label", tr.ariaForcesBtn);
+    $("ego1Btn").setAttribute("title", tr.ariaEgoToggle);
+    $("ego2Btn").setAttribute("title", tr.ariaEgoToggle);
+    $("starPathBtn").setAttribute("title", tr.ariaPathBtn);
     $("starCardClose").setAttribute("aria-label", tr.ariaStarClose);
     $("starFireBtn").setAttribute("aria-label", tr.ariaStarFire);
     $("replaySlider").setAttribute("aria-label", tr.ariaReplaySlider);
@@ -3490,13 +3642,13 @@
     if (!resolved && state.repoFocus) {
       state.repoFocus = false;
       updateCosmosButtonsText();
-      rebuildGraphFromSnapshot(false);
+      rebuildGraphFromSnapshot(false, { userFilter: true });
       resolved = resolveGraphUri(base, false);
     }
     if (resolved) {
       state.selectedMapUri = resolved;
       const node = graphSim.nodeByUri.get(resolved);
-      if (node) centerCameraOnNode(node, 1.35);
+      if (node) centerCameraOnNode(node);
       syncStarInspectorCard();
       fireNodeDischarge(resolved, { cascade: true });
     }
@@ -3877,20 +4029,156 @@
     };
   }
 
-  function centerCameraOnNode(node, minScale = 1.2) {
+  function centerCameraOnNode(node) {
     if (!node) return;
     if (state.mapDim === "3d" && typeof cosmos3D !== "undefined" && cosmos3D.ready) {
       cosmos3D.centerOnNode(node);
       ensureAnimationLoop();
       return;
     }
-    const nextScale = Math.max(graphSim.camScale, minScale);
+    const nextScale = graphSim.camScale < 0.45 ? 0.65 : graphSim.camScale;
     graphSim.camTarget = {
       x: -node.x * nextScale,
       y: -node.y * nextScale,
       scale: nextScale
     };
     ensureAnimationLoop();
+  }
+
+  function edgePairKey(u1, u2) {
+    return u1 <= u2 ? `${u1}|${u2}` : `${u2}|${u1}`;
+  }
+
+  function clearPathHighlight(clearArmed = true) {
+    if (clearArmed) state.pathSourceUri = "";
+    state.pathHighlightUris = new Set();
+    state.pathHighlightEdges = new Set();
+    state.pathChain = [];
+  }
+
+  function computeEgoSubgraph(rootUri, maxHop) {
+    if (!rootUri || !maxHop || !graphSim.nodeByUri.has(rootUri)) return null;
+    const visited = new Set([rootUri]);
+    const queue = [{ uri: rootUri, depth: 0 }];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      if (cur.depth >= maxHop) continue;
+      const nbrs = graphSim.adj.get(cur.uri) || [];
+      for (let i = 0; i < nbrs.length; i++) {
+        const nextU = nbrs[i].other.uri;
+        if (!visited.has(nextU)) {
+          visited.add(nextU);
+          queue.push({ uri: nextU, depth: cur.depth + 1 });
+        }
+      }
+    }
+    return visited;
+  }
+
+  function computeShortestSynapsePath(srcUri, dstUri) {
+    if (!srcUri || !dstUri || !graphSim.nodeByUri.has(srcUri) || !graphSim.nodeByUri.has(dstUri)) return null;
+    if (srcUri === dstUri) return { uris: [srcUri], edgeKeys: new Set(), totalCost: 0 };
+    const dist = new Map([[srcUri, 0]]);
+    const prev = new Map();
+    const visited = new Set();
+    const queue = [{ uri: srcUri, cost: 0 }];
+    while (queue.length > 0) {
+      queue.sort((a, b) => a.cost - b.cost);
+      const cur = queue.shift();
+      if (visited.has(cur.uri)) continue;
+      visited.add(cur.uri);
+      if (cur.uri === dstUri) break;
+      const nbrs = graphSim.adj.get(cur.uri) || [];
+      for (let i = 0; i < nbrs.length; i++) {
+        const { other, edge } = nbrs[i];
+        if (visited.has(other.uri)) continue;
+        const c = typeof edge.closeness === "number" ? edge.closeness : 0.25;
+        const w = Math.max(0.05, 1.05 - 0.6 * c);
+        const nextCost = cur.cost + w;
+        if (nextCost < (dist.has(other.uri) ? dist.get(other.uri) : Infinity)) {
+          dist.set(other.uri, nextCost);
+          prev.set(other.uri, cur.uri);
+          queue.push({ uri: other.uri, cost: nextCost });
+        }
+      }
+    }
+    if (!dist.has(dstUri)) return null;
+    const uris = [];
+    const edgeKeys = new Set();
+    let step = dstUri;
+    while (step) {
+      uris.push(step);
+      const p = prev.get(step);
+      if (p) edgeKeys.add(edgePairKey(p, step));
+      step = p || null;
+    }
+    uris.reverse();
+    return { uris, edgeKeys, totalCost: dist.get(dstUri) };
+  }
+
+  function runPathfindingTo(targetUri) {
+    const srcUri = state.pathSourceUri;
+    if (!srcUri) return false;
+    state.pathSourceUri = "";
+    if (!targetUri || targetUri === srcUri) {
+      clearPathHighlight(true);
+      syncStarInspectorCard();
+      return true;
+    }
+    const res = computeShortestSynapsePath(srcUri, targetUri);
+    if (!res) {
+      clearPathHighlight(true);
+      state.selectedMapUri = targetUri;
+      state.egoHop = 0;
+      syncStarInspectorCard();
+      showToast(t().pathNotFound);
+      return true;
+    }
+    state.pathHighlightUris = new Set(res.uris);
+    state.pathHighlightEdges = res.edgeKeys;
+    state.pathChain = res.uris.map((u) => {
+      const nd = graphSim.nodeByUri.get(u);
+      return { uri: u, short_name: nd ? nd.short_name : u };
+    });
+    state.selectedMapUri = targetUri;
+    state.egoHop = 0;
+    syncStarInspectorCard();
+    showToast(t().pathFoundToast(Math.max(1, res.uris.length - 1)));
+    // Pulse bolts sequentially along the discovered path (zero physics reheat)
+    for (let i = 0; i < res.uris.length - 1; i++) {
+      const aNode = graphSim.nodeByUri.get(res.uris[i]);
+      const bNode = graphSim.nodeByUri.get(res.uris[i + 1]);
+      if (!aNode || !bNode) continue;
+      aNode.energy = Math.max(aNode.energy, 0.92);
+      const matchEdge = (graphSim.adj.get(aNode.uri) || []).find((x) => x.other.uri === bNode.uri)?.edge || null;
+      if (matchEdge) matchEdge.energy = 1.0;
+      setTimeout(() => {
+        graphSim.bolts.push({
+          from: aNode,
+          to: bNode,
+          edge: matchEdge,
+          t: 0,
+          speed: 0.045,
+          colorKind: "violet",
+          hop: 1,
+          allowCascade: false
+        });
+        ensureAnimationLoop();
+      }, i * 160);
+    }
+    ensureAnimationLoop();
+    return true;
+  }
+
+  function findExistingNeighborPos(uri, prevMap, allEdges) {
+    if (!allEdges || !prevMap || prevMap.size === 0) return null;
+    for (let i = 0; i < allEdges.length; i++) {
+      const e = allEdges[i];
+      if (e.source === uri && prevMap.has(e.target)) return prevMap.get(e.target);
+      if (e.target === uri && prevMap.has(e.source)) return prevMap.get(e.source);
+    }
+    return null;
   }
 
   function isMobileViewport() {
@@ -4003,9 +4291,13 @@
           const ab = antibodies[Number(btn.dataset.abIdx)];
           if (!ab) return;
           const focusU = graphSim.nodeByUri.has(ab.target_uri) ? ab.target_uri : ab.source_uri;
+          if (state.pathSourceUri && runPathfindingTo(focusU)) {
+            renderMapSidebar(visibleItems, km);
+            return;
+          }
           state.selectedMapUri = focusU;
           const node = graphSim.nodeByUri.get(focusU);
-          if (node) centerCameraOnNode(node, 1.25);
+          if (node) centerCameraOnNode(node);
           syncStarInspectorCard();
           if (graphSim.nodeByUri.has(ab.source_uri)) fireNodeDischarge(ab.source_uri, { cascade: true });
           if (graphSim.nodeByUri.has(ab.target_uri)) fireNodeDischarge(ab.target_uri, { cascade: true });
@@ -4016,9 +4308,13 @@
       body.querySelectorAll(".dir-item[data-dir-uri]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const uri = btn.dataset.dirUri;
+          if (state.pathSourceUri && runPathfindingTo(uri)) {
+            renderMapSidebar(visibleItems, km);
+            return;
+          }
           state.selectedMapUri = uri;
           const node = graphSim.nodeByUri.get(uri);
-          if (node) centerCameraOnNode(node, 1.25);
+          if (node) centerCameraOnNode(node);
           syncStarInspectorCard();
           fireNodeDischarge(uri, { cascade: true });
           renderMapSidebar(visibleItems, km);
@@ -4079,9 +4375,13 @@
     body.querySelectorAll(".dir-item[data-dir-uri]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const uri = btn.dataset.dirUri;
+        if (state.pathSourceUri && runPathfindingTo(uri)) {
+          renderMapSidebar(visibleItems, km);
+          return;
+        }
         state.selectedMapUri = uri;
         const node = graphSim.nodeByUri.get(uri);
-        if (node) centerCameraOnNode(node, 1.25);
+        if (node) centerCameraOnNode(node);
         syncStarInspectorCard();
         fireNodeDischarge(uri, { cascade: true });
         renderMapSidebar(visibleItems, km);
@@ -4107,7 +4407,7 @@
     return Math.min(0.45, 0.08 + 0.34 * wNorm);
   }
 
-  function rebuildGraphFromSnapshot(isFirstLoad) {
+  function rebuildGraphFromSnapshot(isFirstLoad, opts = {}) {
     if (!state.snapshot) return;
     const km = state.snapshot.knowledge_map;
     const tr = t();
@@ -4121,6 +4421,11 @@
     syncSidebarVisibility();
 
     const prevMap = graphSim.nodeByUri;
+    const prevUris = new Set(prevMap.keys());
+    const prevEdgeKeys = new Set(
+      graphSim.edges.map((e) => edgePairKey(e.source.uri, e.target.uri))
+    );
+    let addedCount = 0;
     const nextNodes = [];
     const nextMap = new Map();
     const sidebarItems = [];
@@ -4157,6 +4462,23 @@
         ? (STRATA_Y[grp] || 0) + (Math.cos(idxCounter * 2.1) * 10)
         : Math.sin(initAngle) * spiralR;
 
+      let initX = Math.cos(initAngle) * spiralR;
+      let initYFinal = initY;
+      let initZFinal = initZ;
+      if (!prev) {
+        if (!prevUris.has(item.uri)) addedCount += 1;
+        if (!isFirstLoad) {
+          const hinted = findExistingNeighborPos(item.uri, prevMap, km.edges);
+          if (hinted) {
+            const jAng = Math.random() * Math.PI * 2;
+            const jDist = 28 + Math.random() * 24;
+            initX = hinted.x + Math.cos(jAng) * jDist;
+            initYFinal = hinted.y + Math.sin(jAng) * jDist;
+            initZFinal = (hinted.z || 0) + (Math.random() - 0.5) * 32;
+          }
+        }
+      }
+
       const node = {
         uri: item.uri,
         short_name: item.short_name,
@@ -4171,9 +4493,9 @@
         coactivations: co,
         mtime: Number(item.mtime || 0),
         r: baseR,
-        x: prev ? prev.x : Math.cos(initAngle) * spiralR,
-        y: prev ? prev.y : initY,
-        z: prev && typeof prev.z === "number" ? prev.z : initZ,
+        x: prev ? prev.x : initX,
+        y: prev ? prev.y : initYFinal,
+        z: prev && typeof prev.z === "number" ? prev.z : initZFinal,
         vx: prev ? prev.vx : 0,
         vy: prev ? prev.vy : 0,
         vz: prev && typeof prev.vz === "number" ? prev.vz : 0,
@@ -4283,21 +4605,49 @@
     graphSim.adj = nextAdj;
     if (state.selectedMapUri && !nextMap.has(state.selectedMapUri)) {
       state.selectedMapUri = "";
+      state.egoHop = 0;
     }
     if (state.hoveredMapUri && !nextMap.has(state.hoveredMapUri)) {
       state.hoveredMapUri = "";
     }
-    graphSim.alpha = Math.max(graphSim.alpha, isFirstLoad ? 0.95 : 0.42);
+    if (state.pathSourceUri && !nextMap.has(state.pathSourceUri)) {
+      state.pathSourceUri = "";
+    }
+    if (state.pathHighlightUris.size > 0) {
+      for (const pu of state.pathHighlightUris) {
+        if (!nextMap.has(pu)) {
+          clearPathHighlight(false);
+          break;
+        }
+      }
+    }
+
+    const edgesChanged =
+      nextEdges.length !== prevEdgeKeys.size ||
+      nextEdges.some((e) => !prevEdgeKeys.has(edgePairKey(e.source.uri, e.target.uri)));
+
+    const userFilter = Boolean(opts && opts.userFilter);
+    if (isFirstLoad) {
+      graphSim.alpha = state.layoutPinned ? 0 : 0.95;
+    } else if (state.layoutPinned) {
+      graphSim.alpha = 0;
+    } else if (userFilter) {
+      graphSim.alpha = Math.max(graphSim.alpha, 0.32);
+    } else if (addedCount > 0) {
+      graphSim.alpha = Math.max(graphSim.alpha, 0.08);
+    } else if (edgesChanged) {
+      // Routine SSE refresh with 0 new nodes: keep alpha untouched so bolts animate over a stationary map
+    }
 
     if (isFirstLoad && nextNodes.length > 0) {
-      fitGraphCamera(nextNodes.length);
+      fitGraphCamera(nextNodes.length, false);
     }
     renderMapSidebar(sidebarItems, km);
     syncStarInspectorCard();
     ensureAnimationLoop();
   }
 
-  function fitGraphCamera(nodeCount) {
+  function fitGraphCamera(nodeCount, animate = true) {
     graphSim.camTarget = null;
     graphSim.camX = 0;
     graphSim.camY = 0;
@@ -4307,7 +4657,7 @@
     else if (count <= 20) graphSim.camScale = 1.24;
     else graphSim.camScale = 1.04;
     if (state.mapDim === "3d" && typeof cosmos3D !== "undefined" && cosmos3D.ready) {
-      cosmos3D.fitCamera(count, true);
+      cosmos3D.fitCamera(count, animate);
     }
   }
 
@@ -4807,6 +5157,13 @@
     if (arRow) arRow.style.display = is3d ? "flex" : "none";
     const arToggle = $("autoRotateToggle");
     if (arToggle) arToggle.setAttribute("aria-checked", state.autoRotate3d ? "true" : "false");
+    const pinBtn = $("pinLayoutBtn");
+    if (pinBtn) {
+      pinBtn.textContent = state.layoutPinned ? tr.pinLayoutOn : tr.pinLayoutOff;
+      pinBtn.classList.toggle("active", state.layoutPinned);
+      pinBtn.setAttribute("aria-pressed", state.layoutPinned ? "true" : "false");
+      pinBtn.title = tr.ariaPinLayout;
+    }
     const hintEl = $("cosmosHint");
     if (hintEl) hintEl.textContent = is3d ? tr.cosmosHint3d : tr.cosmosHint;
   }
@@ -4862,7 +5219,7 @@
           n.vz -= n.z * grav * alpha;
           if (isStrata) {
             const ty = STRATA_Y[n.group] || 0;
-            n.vy += (ty - n.y) * 0.14 * Math.max(0.25, alpha);
+            n.vy += (ty - n.y) * 0.18 * alpha;
             const sec = SECTOR_ANGLE[n.group] || 0;
             const idealR = n.degree === 0 ? 215 : 88;
             n.vx += (Math.cos(sec) * idealR - n.x) * 0.004 * alpha;
@@ -4910,7 +5267,7 @@
           let fz = is3d ? dz * force : 0;
           const minSep = a.r + b.r + (is3d ? 22 : 18);
           if (dist < minSep) {
-            const push = ((minSep - dist) / dist) * 0.38;
+            const push = ((minSep - dist) / dist) * 0.38 * Math.min(1, alpha * 4);
             fx += dx * push;
             fy += dy * push;
             if (is3d) fz += dz * push;
@@ -4938,8 +5295,8 @@
         const c = typeof e.closeness === "number" ? e.closeness : 0.25;
         const rest = targetDist * (is3d ? 1.32 - 0.68 * c : 1.28 - 0.72 * c);
         const degNorm = 1 / Math.sqrt(Math.max(1, Math.min(s.degree || 1, d.degree || 1)));
-        const k = (0.024 + 0.092 * c * c) * degNorm;
-        const pull = ((dist - rest) / dist) * k * Math.max(0.18, alpha);
+        const k = (0.048 + 0.14 * c * c) * degNorm;
+        const pull = ((dist - rest) / dist) * k * alpha;
         const px = dx * pull;
         const py = dy * pull * (isStrata ? 0.22 : 1.0);
         const pz = is3d ? dz * pull : 0;
@@ -4966,8 +5323,13 @@
         if (is3d) n.z += n.vz;
       }
 
-      const floorAlpha = graphSim.draggingNode ? 0.35 : 0.003;
+      const floorAlpha = graphSim.draggingNode ? 0.35 : 0.0;
       graphSim.alpha += (Math.max(graphSim.alphaTarget, floorAlpha) - graphSim.alpha) * 0.032;
+      if (graphSim.alpha <= 0.002 && !graphSim.draggingNode) {
+        graphSim.alpha = 0;
+      }
+    } else if (alpha <= 0.002 && !graphSim.draggingNode) {
+      graphSim.alpha = 0;
     }
 
     // Step neural energy decay, shockwave ripples & traveling bolts
@@ -5011,7 +5373,7 @@
     }
   }
 
-  function drawStarGraph() {
+  function drawStarGraph(now) {
     const canvas = $("cosmosCanvas");
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -5020,6 +5382,11 @@
     const dpr = graphSim.dpr;
     const dark = isDarkTheme();
     const palette = dark ? GROUP_COLORS.dark : GROUP_COLORS.light;
+    const egoSet = (state.egoHop > 0 && state.selectedMapUri)
+      ? computeEgoSubgraph(state.selectedMapUri, state.egoHop)
+      : null;
+    const hasPath = state.pathHighlightUris.size > 0;
+    const pathPulse = hasPath ? (0.5 + 0.5 * Math.sin((now || performance.now()) * 0.007)) : 0;
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -5061,8 +5428,12 @@
           continue;
         }
       }
-      const isFocusedEdge = focusUri && (e.source.uri === focusUri || e.target.uri === focusUri);
-      const isDimmed = focusUri && !isFocusedEdge && e.energy < 0.08;
+      if (egoSet && (!egoSet.has(e.source.uri) || !egoSet.has(e.target.uri))) {
+        continue;
+      }
+      const isPathEdge = hasPath && state.pathHighlightEdges.has(edgePairKey(e.source.uri, e.target.uri));
+      const isFocusedEdge = isPathEdge || (focusUri && (e.source.uri === focusUri || e.target.uri === focusUri));
+      const isDimmed = (focusUri || hasPath) && !isFocusedEdge && e.energy < 0.08;
 
       const c = typeof e.closeness === "number" ? e.closeness : 0.25;
       const isAb = e.kind === "antibody";
@@ -5071,7 +5442,9 @@
       const isFadingHeb = isHeb && ((e.days_left != null && e.days_left <= 4.5) || e.weight < 0.45);
 
       let alpha;
-      if (isDimmed) {
+      if (isPathEdge) {
+        alpha = 0.85 + 0.13 * pathPulse;
+      } else if (isDimmed) {
         alpha = 0.04;
       } else if (isFocusedEdge) {
         alpha = Math.min(0.96, 0.54 + 0.42 * c);
@@ -5083,11 +5456,13 @@
       ctx.beginPath();
       ctx.moveTo(e.source.x, e.source.y);
       ctx.lineTo(e.target.x, e.target.y);
-      if (isFadingHeb) {
+      if (isFadingHeb && !isPathEdge) {
         ctx.setLineDash([4 / Math.pow(graphSim.camScale, 0.35), 4 / Math.pow(graphSim.camScale, 0.35)]);
       }
 
-      if (isAb) {
+      if (isPathEdge) {
+        ctx.strokeStyle = dark ? `rgba(34, 211, 238, ${alpha})` : `rgba(2, 132, 199, ${alpha})`;
+      } else if (isAb) {
         ctx.strokeStyle = dark ? `rgba(251, 191, 36, ${alpha})` : `rgba(217, 119, 6, ${alpha})`;
       } else if (isExp) {
         ctx.strokeStyle = dark ? `rgba(167, 139, 250, ${alpha})` : `rgba(124, 58, 237, ${alpha})`;
@@ -5099,12 +5474,14 @@
         ctx.strokeStyle = dark ? `rgba(165, 180, 208, ${alpha})` : `rgba(60, 68, 82, ${alpha})`;
       }
 
-      const baseW = (isFocusedEdge ? 1.05 : 0.65) + 2.35 * Math.pow(c, 1.35);
+      const baseW = isPathEdge
+        ? (2.9 + 1.3 * pathPulse)
+        : ((isFocusedEdge ? 1.05 : 0.65) + 2.35 * Math.pow(c, 1.35));
       ctx.lineWidth = (baseW + e.energy * 1.65) / Math.pow(graphSim.camScale, 0.35);
       ctx.stroke();
-      if (isFadingHeb) ctx.setLineDash([]);
+      if (isFadingHeb && !isPathEdge) ctx.setLineDash([]);
 
-      if (isFocusedEdge && graphSim.camScale >= 0.8 && (e.coactivations >= 2 || isExp)) {
+      if (isFocusedEdge && !isPathEdge && graphSim.camScale >= 0.8 && (e.coactivations >= 2 || isExp)) {
         focusedEdgeBadges.push(e);
       }
     }
@@ -5209,21 +5586,29 @@
       const n = nodes[i];
       if (graphSim.timelapse.active && !graphSim.timelapse.revealedSet.has(n.uri)) continue;
 
-      const inFocus = !focusUri || focusNeighbors.has(n.uri);
+      const inEgo = !egoSet || egoSet.has(n.uri);
+      const isPathNode = hasPath && state.pathHighlightUris.has(n.uri);
+      const inFocus = inEgo && (isPathNode || (!focusUri || focusNeighbors.has(n.uri)));
       const isSelected = n.uri === state.selectedMapUri;
       const isHovered = n.uri === state.hoveredMapUri;
       const isReplaySpotlight = graphSim.replay.open && graphSim.replay.activeUri === n.uri;
       const rad = n.r * n.birthScale;
-      const col = palette[n.group] || palette.docs;
+      const col = isPathNode ? (dark ? "#22d3ee" : "#0284c7") : (palette[n.group] || palette.docs);
 
-      let nodeAlpha = inFocus || n.energy > 0.12 ? 0.94 : 0.12;
+      let nodeAlpha = !inEgo
+        ? 0.045
+        : (inFocus || n.energy > 0.12 ? 0.94 : (hasPath ? 0.10 : 0.12));
       if (replayDimActive && !isReplaySpotlight && !isSelected && !isHovered && n.energy <= 0.08) {
         nodeAlpha = Math.min(nodeAlpha, 0.22);
       }
       ctx.globalAlpha = nodeAlpha;
 
-      // Excitation plasma halo ONLY when discharging, selected, hovered, or replay spotlighted
-      const glowStrength = Math.max(isSelected || isHovered || isReplaySpotlight ? 0.62 : 0, n.energy);
+      // Excitation plasma halo ONLY when discharging, selected, hovered, path-highlighted, or replay spotlighted
+      const glowStrength = !inEgo ? 0 : Math.max(
+        isSelected || isHovered || isReplaySpotlight ? 0.62 : 0,
+        isPathNode ? (0.55 + 0.35 * pathPulse) : 0,
+        n.energy
+      );
       if (glowStrength > 0.05) {
         const haloR = rad * (2.1 + glowStrength * 2.0);
         const halo = ctx.createRadialGradient(n.x, n.y, rad * 0.35, n.x, n.y, haloR);
@@ -5236,7 +5621,7 @@
       }
 
       // Fading dashed ring
-      if (n.status === "fading") {
+      if (inEgo && n.status === "fading") {
         ctx.save();
         ctx.setLineDash([2.5, 2.5]);
         ctx.beginPath();
@@ -5253,11 +5638,11 @@
       ctx.fillStyle = n.energy > 0.55 && dark ? "#ffffff" : col;
       ctx.fill();
 
-      if (isSelected || isHovered || isReplaySpotlight || !dark) {
-        ctx.lineWidth = (isSelected || isReplaySpotlight ? 2.0 : 1.1) * invScale;
+      if (inEgo && (isSelected || isHovered || isReplaySpotlight || isPathNode || !dark)) {
+        ctx.lineWidth = (isSelected || isReplaySpotlight || isPathNode ? 2.0 : 1.1) * invScale;
         ctx.strokeStyle = (isSelected || isReplaySpotlight)
           ? (dark ? "#ffffff" : "#18191b")
-          : (dark ? "rgba(255,255,255,0.8)" : "#ffffff");
+          : (isPathNode ? (dark ? "#67e8f9" : "#0369a1") : (dark ? "rgba(255,255,255,0.8)" : "#ffffff"));
         ctx.stroke();
       }
 
@@ -5267,9 +5652,11 @@
         isSelected ||
         isHovered ||
         isReplaySpotlight ||
+        isPathNode ||
         n.energy > 0.28 ||
+        (egoSet && inEgo) ||
         (focusUri && focusNeighbors.has(n.uri)) ||
-        (!focusUri && !replayDimActive && (
+        (!focusUri && !replayDimActive && !hasPath && (
           nodes.length <= 24 ||
           (graphSim.camScale < 1.15 && (n.degree >= 6 || isKeyBranch)) ||
           (graphSim.camScale >= 1.15 && graphSim.camScale < 1.75 && (n.degree >= 3 || isKeyBranch)) ||
@@ -5279,7 +5666,7 @@
       if (wantsLabel && inFocus) {
         const prio = (isSelected || isHovered || isReplaySpotlight)
           ? 1000
-          : (n.energy > 0.28 ? 500 + n.energy * 100 : (isKeyBranch ? 60 + n.degree : n.degree));
+          : (isPathNode ? 900 : (n.energy > 0.28 ? 500 + n.energy * 100 : (isKeyBranch ? 60 + n.degree : n.degree)));
         labelCandidates.push({ n, rad, isSelected, isHovered, isReplaySpotlight, prio });
       }
     }
@@ -5854,9 +6241,13 @@
       const T = window.ORGANON_THREE;
       const tgt = new T.Vector3(node.x, node.y, node.z || 0);
       const viewDir = this.camera.position.clone().sub(this.controls.target);
-      if (viewDir.lengthSq() < 1) viewDir.set(0, 0.3, 1);
+      let currentDist = viewDir.length();
+      if (currentDist < 1) {
+        viewDir.set(0, 0.3, 1);
+        currentDist = 420;
+      }
       viewDir.normalize();
-      const desiredDist = Math.min(260, Math.max(155, this.camera.position.distanceTo(this.controls.target) * 0.62));
+      const desiredDist = Math.min(850, currentDist);
       const pos = tgt.clone().addScaledVector(viewDir, desiredDist);
       this.camTarget = { pos, target: tgt };
     },
@@ -5867,12 +6258,16 @@
       const h = graphSim.height;
       const fovRad = (this.camera.fov * Math.PI) / 180;
       const focalPx = (h * 0.5) / Math.tan(fovRad * 0.5);
+      const egoSet = (state.egoHop > 0 && state.selectedMapUri)
+        ? computeEgoSubgraph(state.selectedMapUri, state.egoHop)
+        : null;
       let best = null;
       let bestZ = Infinity;
       const nodes = graphSim.nodes;
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         if (graphSim.timelapse.active && !graphSim.timelapse.revealedSet.has(n.uri)) continue;
+        if (egoSet && !egoSet.has(n.uri)) continue;
         this.tmpV.set(n.x, n.y, n.z || 0);
         const camDist = this.camera.position.distanceTo(this.tmpV);
         this.tmpV.project(this.camera);
@@ -5921,7 +6316,6 @@
             this.tmpV2.set(hit.x, hit.y, hit.z || 0);
             this.dragPlane.setFromNormalAndCoplanarPoint(this.tmpV, this.tmpV2);
             graphSim.draggingNode = hit;
-            graphSim.alpha = Math.max(graphSim.alpha, 0.52);
             canvas.classList.add("dragging");
             canvas.setPointerCapture(ev.pointerId);
             ev.stopImmediatePropagation();
@@ -5936,16 +6330,22 @@
         const sy = ev.clientY - rect.top;
 
         if (this.draggingNode) {
-          if (Math.hypot(sx - this.pointerDownX, sy - this.pointerDownY) > 3.5) {
+          if (!this.movedDuringDrag && Math.hypot(sx - this.pointerDownX, sy - this.pointerDownY) > 3.5) {
             this.movedDuringDrag = true;
           }
+          if (!this.movedDuringDrag) return;
           const ndc = new T.Vector2((sx / graphSim.width) * 2 - 1, -(sy / graphSim.height) * 2 + 1);
           this.raycaster.setFromCamera(ndc, this.camera);
           if (this.raycaster.ray.intersectPlane(this.dragPlane, this.tmpV)) {
+            this.draggingNode.x = this.tmpV.x;
+            this.draggingNode.y = this.tmpV.y;
+            this.draggingNode.z = this.tmpV.z;
             this.draggingNode.fx = this.tmpV.x;
             this.draggingNode.fy = this.tmpV.y;
             this.draggingNode.fz = this.tmpV.z;
-            graphSim.alpha = Math.max(graphSim.alpha, 0.45);
+            if (!state.layoutPinned) {
+              graphSim.alpha = Math.max(graphSim.alpha, 0.35);
+            }
           }
           return;
         }
@@ -5980,7 +6380,12 @@
           this.controls.enabled = true;
           canvas.classList.remove("dragging");
           if (!this.movedDuringDrag) {
-            state.selectedMapUri = state.selectedMapUri === clicked.uri ? "" : clicked.uri;
+            if (state.pathSourceUri && runPathfindingTo(clicked.uri)) {
+              return;
+            }
+            const nextSel = state.selectedMapUri === clicked.uri ? "" : clicked.uri;
+            state.selectedMapUri = nextSel;
+            if (!nextSel) state.egoHop = 0;
             syncStarInspectorCard();
             fireNodeDischarge(clicked.uri, { cascade: true });
           }
@@ -5989,6 +6394,8 @@
         if (ev.button === 0 && !this.movedDuringDrag && Math.hypot(sx - this.pointerDownX, sy - this.pointerDownY) <= 4) {
           if (!this.hitTest(sx, sy)) {
             state.selectedMapUri = "";
+            state.egoHop = 0;
+            clearPathHighlight(true);
             syncStarInspectorCard();
           }
         }
@@ -6044,6 +6451,11 @@
       const nodes = graphSim.nodes;
       const edges = graphSim.edges;
       const replayDimActive = graphSim.replay.open && Boolean(graphSim.replay.activeUri);
+      const egoSet = (state.egoHop > 0 && state.selectedMapUri)
+        ? computeEgoSubgraph(state.selectedMapUri, state.egoHop)
+        : null;
+      const hasPath = state.pathHighlightUris.size > 0;
+      const pathPulse = hasPath ? (0.5 + 0.5 * Math.sin((now || performance.now()) * 0.007)) : 0;
 
       // 1. Update Instanced Star Spheres, Fading Rings & Excitation Halos
       this.ensureNodeBuffers(Math.max(1, nodes.length));
@@ -6059,13 +6471,15 @@
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         if (graphSim.timelapse.active && !graphSim.timelapse.revealedSet.has(n.uri)) continue;
+        if (egoSet && !egoSet.has(n.uri)) continue;
 
-        const inFocus = !focusUri || focusNeighbors.has(n.uri);
+        const isPathNode = hasPath && state.pathHighlightUris.has(n.uri);
+        const inFocus = isPathNode || !focusUri || focusNeighbors.has(n.uri);
         const isSelected = n.uri === state.selectedMapUri;
         const isHovered = n.uri === state.hoveredMapUri;
         const isReplaySpotlight = graphSim.replay.open && graphSim.replay.activeUri === n.uri;
-        const dimmed = (!inFocus && n.energy <= 0.12) || (replayDimActive && !isReplaySpotlight && !isSelected && !isHovered && n.energy <= 0.08);
-        const rad = n.r * n.birthScale * (isSelected || isReplaySpotlight ? 1.04 : (isHovered ? 0.96 : (dimmed ? 0.62 : 0.82)));
+        const dimmed = (!inFocus && n.energy <= 0.12) || (hasPath && !isPathNode && !isSelected && !isHovered) || (replayDimActive && !isReplaySpotlight && !isSelected && !isHovered && n.energy <= 0.08);
+        const rad = n.r * n.birthScale * (isSelected || isReplaySpotlight ? 1.04 : (isPathNode ? 1.0 + 0.14 * pathPulse : (isHovered ? 0.96 : (dimmed ? 0.62 : 0.82))));
 
         this.tmpV.set(n.x, n.y, n.z || 0);
         this.tmpQuat.identity();
@@ -6073,12 +6487,12 @@
         this.tmpMat.compose(this.tmpV, this.tmpQuat, this.tmpScale);
         this.nodeInst.setMatrixAt(nCount, this.tmpMat);
 
-        const hex = palette[n.group] || palette.docs;
+        const hex = isPathNode ? (dark ? "#22d3ee" : "#0284c7") : (palette[n.group] || palette.docs);
         this.tmpColor.set(hex);
         if (dimmed) {
           this.tmpColor.lerp(this.bgColor, dark ? 0.78 : 0.72);
-        } else if (n.energy > 0.12) {
-          this.tmpColor.lerp(this.whiteColor, Math.min(0.88, n.energy * (dark ? 0.85 : 0.45)));
+        } else if (n.energy > 0.12 || isPathNode) {
+          this.tmpColor.lerp(this.whiteColor, Math.min(0.88, Math.max(n.energy, isPathNode ? 0.25 + 0.25 * pathPulse : 0) * (dark ? 0.85 : 0.45)));
         }
         this.nodeInst.setColorAt(nCount, this.tmpColor);
         nCount += 1;
@@ -6098,6 +6512,7 @@
 
         const glowStrength = Math.max(
           isSelected || isHovered || isReplaySpotlight ? 0.72 : 0,
+          isPathNode ? (0.62 + 0.32 * pathPulse) : 0,
           n.energy,
           (!dimmed && n.degree >= 7 && dark) ? 0.24 : 0
         );
@@ -6117,9 +6532,11 @@
           isSelected ||
           isHovered ||
           isReplaySpotlight ||
+          isPathNode ||
           n.energy > 0.28 ||
+          Boolean(egoSet) ||
           (focusUri && focusNeighbors.has(n.uri)) ||
-          (!focusUri && !replayDimActive && (
+          (!focusUri && !replayDimActive && !hasPath && (
             nodes.length <= 24 ||
             (zoomFactor < 1.15 && (n.degree >= 6 || isKeyBranch)) ||
             (zoomFactor >= 1.15 && zoomFactor < 1.75 && (n.degree >= 3 || isKeyBranch)) ||
@@ -6128,7 +6545,7 @@
         if (wantsLabel && inFocus) {
           const prio = (isSelected || isHovered || isReplaySpotlight)
             ? 1000
-            : (n.energy > 0.28 ? 500 + n.energy * 100 : (isKeyBranch ? 60 + n.degree : n.degree));
+            : (isPathNode ? 900 : (n.energy > 0.28 ? 500 + n.energy * 100 : (isKeyBranch ? 60 + n.degree : n.degree)));
           labelCandidates.push({ n, rad, isSelected, isHovered, isReplaySpotlight, prio });
         }
       }
@@ -6198,22 +6615,30 @@
             continue;
           }
         }
-        const isFocusedEdge = focusUri && (e.source.uri === focusUri || e.target.uri === focusUri);
-        const isDimmed = (focusUri && !isFocusedEdge && e.energy < 0.08) || (replayDimActive && e.energy < 0.08 && !isFocusedEdge);
+        if (egoSet && (!egoSet.has(e.source.uri) || !egoSet.has(e.target.uri))) {
+          continue;
+        }
+        const isPathEdge = hasPath && state.pathHighlightEdges.has(edgePairKey(e.source.uri, e.target.uri));
+        const isFocusedEdge = isPathEdge || (focusUri && (e.source.uri === focusUri || e.target.uri === focusUri));
+        const isDimmed = ((focusUri || hasPath) && !isFocusedEdge && e.energy < 0.08) || (replayDimActive && e.energy < 0.08 && !isFocusedEdge);
         const c = typeof e.closeness === "number" ? e.closeness : 0.25;
         const isAb = e.kind === "antibody";
         const isExp = e.kind === "explicit";
         const isHeb = e.kind === "hebbian";
         const isFadingHeb = isHeb && ((e.days_left != null && e.days_left <= 4.5) || e.weight < 0.45);
 
-        if (isAb) this.tmpColor.setHex(dark ? 0xfbbf24 : 0xd97706);
+        if (isPathEdge) this.tmpColor.setHex(dark ? 0x22d3ee : 0x0284c7);
+        else if (isAb) this.tmpColor.setHex(dark ? 0xfbbf24 : 0xd97706);
         else if (isExp) this.tmpColor.setHex(dark ? 0xa78bfa : 0x7c3aed);
         else if (isHeb && (e.energy > 0.12 || isFocusedEdge || c >= 0.45)) this.tmpColor.setHex(dark ? 0x9376f8 : 0x7c3aed);
         else if (e.energy > 0.12 || isFocusedEdge) this.tmpColor.setHex(dark ? 0x60a5fa : 0x2563eb);
         else this.tmpColor.setHex(dark ? 0x64748b : 0x475569);
 
         let tier = 0;
-        if (!isDimmed && (isFocusedEdge || e.energy > 0.14 || isAb || isExp)) {
+        if (isPathEdge) {
+          tier = 2;
+          if (dark) this.tmpColor.multiplyScalar(0.85 + 0.30 * pathPulse);
+        } else if (!isDimmed && (isFocusedEdge || e.energy > 0.14 || isAb || isExp)) {
           tier = 2;
           if (dark) {
             const boost = Math.min(1.0, 0.48 + 0.52 * c + e.energy * 0.55);
@@ -6534,11 +6959,17 @@
       });
       resizeCosmosCanvas();
       cosmos3D.syncTheme();
-      cosmos3D.fitCamera(graphSim.nodes.length, false);
-      graphSim.alpha = Math.max(graphSim.alpha, 0.58);
+      if (_loadedOnce || graphSim.nodes.length > 0) {
+        cosmos3D.fitCamera(graphSim.nodes.length, false);
+        if (!state.layoutPinned) {
+          graphSim.alpha = Math.max(graphSim.alpha, 0.58);
+        }
+      }
     } else {
       resizeCosmosCanvas();
-      graphSim.alpha = Math.max(graphSim.alpha, 0.35);
+      if (!state.layoutPinned && (_loadedOnce || graphSim.nodes.length > 0)) {
+        graphSim.alpha = Math.max(graphSim.alpha, 0.35);
+      }
     }
 
     updateCosmosButtonsText();
@@ -6546,10 +6977,11 @@
   }
 
   function drawActiveMap(now) {
+    const ts = now || performance.now();
     if (state.mapDim === "3d" && cosmos3D.ready) {
-      cosmos3D.render(now || performance.now());
+      cosmos3D.render(ts);
     } else {
-      drawStarGraph();
+      drawStarGraph(ts);
     }
   }
 
@@ -6571,9 +7003,13 @@
   function hitTestStar(sx, sy) {
     const wpt = screenToWorld(sx, sy);
     const pad = 6 / graphSim.camScale;
+    const egoSet = (state.egoHop > 0 && state.selectedMapUri)
+      ? computeEgoSubgraph(state.selectedMapUri, state.egoHop)
+      : null;
     for (let i = graphSim.nodes.length - 1; i >= 0; i--) {
       const n = graphSim.nodes[i];
       if (graphSim.timelapse.active && !graphSim.timelapse.revealedSet.has(n.uri)) continue;
+      if (egoSet && !egoSet.has(n.uri)) continue;
       const dx = wpt.x - n.x;
       const dy = wpt.y - n.y;
       const hitR = n.r + pad;
@@ -6640,14 +7076,73 @@
         linksEl.querySelectorAll(".star-link-row").forEach((btn) => {
           btn.addEventListener("click", () => {
             const targetUri = btn.dataset.jumpUri;
+            if (state.pathSourceUri && runPathfindingTo(targetUri)) return;
             const targetNode = graphSim.nodeByUri.get(targetUri);
             if (!targetNode) return;
             state.selectedMapUri = targetUri;
-            centerCameraOnNode(targetNode, Math.max(graphSim.camScale, 1.25));
+            centerCameraOnNode(targetNode);
             fireNodeDischarge(targetUri, { cascade: true });
             syncStarInspectorCard();
           });
         });
+      }
+    }
+
+    const e1 = $("ego1Btn");
+    const e2 = $("ego2Btn");
+    if (e1) {
+      e1.classList.toggle("active", state.egoHop === 1);
+      e1.setAttribute("aria-pressed", state.egoHop === 1 ? "true" : "false");
+    }
+    if (e2) {
+      e2.classList.toggle("active", state.egoHop === 2);
+      e2.setAttribute("aria-pressed", state.egoHop === 2 ? "true" : "false");
+    }
+    const pBtn = $("starPathBtn");
+    if (pBtn) {
+      const armed = state.pathSourceUri === node.uri;
+      pBtn.textContent = armed ? tr.pathBtnArmed : tr.pathBtnIdle;
+      pBtn.classList.toggle("armed", armed);
+      pBtn.setAttribute("aria-pressed", armed ? "true" : "false");
+    }
+    const pBox = $("starPathBox");
+    if (pBox) {
+      if (state.pathChain && state.pathChain.length >= 2) {
+        pBox.style.display = "flex";
+        const hops = state.pathChain.length - 1;
+        pBox.innerHTML = `
+          <div class="star-path-head">
+            <span>${esc(tr.pathChainLabel(hops))}</span>
+            <button type="button" class="star-path-clear" id="starPathClearBtn">${esc(tr.pathBtnClear)}</button>
+          </div>
+          <div class="star-path-chain">
+            ${state.pathChain.map((step, idx) => `
+              ${idx > 0 ? '<span class="star-path-arrow" aria-hidden="true">→</span>' : ""}
+              <button type="button" class="star-path-hop" data-hop-uri="${esc(step.uri)}" title="${esc(step.uri)}">${esc(step.short_name)}</button>
+            `).join("")}
+          </div>
+        `;
+        const clr = $("starPathClearBtn");
+        if (clr) {
+          clr.addEventListener("click", () => {
+            clearPathHighlight(true);
+            syncStarInspectorCard();
+          });
+        }
+        pBox.querySelectorAll(".star-path-hop").forEach((hb) => {
+          hb.addEventListener("click", () => {
+            const hu = hb.dataset.hopUri;
+            const hNode = graphSim.nodeByUri.get(hu);
+            if (!hNode) return;
+            state.selectedMapUri = hu;
+            centerCameraOnNode(hNode);
+            fireNodeDischarge(hu, { cascade: false });
+            syncStarInspectorCard();
+          });
+        });
+      } else {
+        pBox.style.display = "none";
+        pBox.innerHTML = "";
       }
     }
     card.classList.add("open");
@@ -6670,7 +7165,6 @@
         graphSim.draggingNode = hit;
         hit.fx = hit.x;
         hit.fy = hit.y;
-        graphSim.alpha = Math.max(graphSim.alpha, 0.52);
         canvas.classList.add("dragging");
       } else {
         graphSim.panning = true;
@@ -6685,13 +7179,18 @@
       const sy = ev.clientY - rect.top;
 
       if (graphSim.draggingNode) {
-        if (Math.hypot(sx - graphSim.pointerDownX, sy - graphSim.pointerDownY) > 3) {
+        if (!graphSim.movedDuringDrag && Math.hypot(sx - graphSim.pointerDownX, sy - graphSim.pointerDownY) > 3.5) {
           graphSim.movedDuringDrag = true;
         }
+        if (!graphSim.movedDuringDrag) return;
         const wpt = screenToWorld(sx, sy);
+        graphSim.draggingNode.x = wpt.x;
+        graphSim.draggingNode.y = wpt.y;
         graphSim.draggingNode.fx = wpt.x;
         graphSim.draggingNode.fy = wpt.y;
-        graphSim.alpha = Math.max(graphSim.alpha, 0.45);
+        if (!state.layoutPinned) {
+          graphSim.alpha = Math.max(graphSim.alpha, 0.35);
+        }
         return;
       }
 
@@ -6726,7 +7225,13 @@
         clickedNode.fy = null;
         graphSim.draggingNode = null;
         if (!graphSim.movedDuringDrag) {
-          state.selectedMapUri = state.selectedMapUri === clickedNode.uri ? "" : clickedNode.uri;
+          if (state.pathSourceUri && runPathfindingTo(clickedNode.uri)) {
+            canvas.classList.remove("dragging");
+            return;
+          }
+          const nextSel = state.selectedMapUri === clickedNode.uri ? "" : clickedNode.uri;
+          state.selectedMapUri = nextSel;
+          if (!nextSel) state.egoHop = 0;
           syncStarInspectorCard();
           fireNodeDischarge(clickedNode.uri, { cascade: true });
         }
@@ -6734,6 +7239,8 @@
         graphSim.panning = false;
         if (!graphSim.movedDuringDrag && !hitTestStar(sx, sy)) {
           state.selectedMapUri = "";
+          state.egoHop = 0;
+          clearPathHighlight(true);
           syncStarInspectorCard();
         }
       }
@@ -6759,7 +7266,8 @@
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;
       const before = screenToWorld(sx, sy);
-      const zoomFactor = Math.exp(-ev.deltaY * 0.0014);
+      const clampedDelta = Math.max(-120, Math.min(120, ev.deltaY));
+      const zoomFactor = Math.exp(-clampedDelta * 0.0014);
       const nextScale = Math.max(0.22, Math.min(4.2, graphSim.camScale * zoomFactor));
       graphSim.camScale = nextScale;
       graphSim.camX = sx - graphSim.width / 2 - before.x * nextScale;
@@ -6785,7 +7293,7 @@
     $("repoFocusBtn").addEventListener("click", () => {
       state.repoFocus = !state.repoFocus;
       updateCosmosButtonsText();
-      rebuildGraphFromSnapshot(true);
+      rebuildGraphFromSnapshot(false, { userFilter: true });
     });
     $("timelapseBtn").addEventListener("click", startOrStopTimelapse);
     $("replayBtn").addEventListener("click", toggleReplayDock);
@@ -6852,9 +7360,23 @@
     $("replaySlider").addEventListener("blur", () => {
       $("replayTrackWrap").classList.remove("slider-focused");
     });
+    $("pinLayoutBtn").addEventListener("click", () => {
+      state.layoutPinned = !state.layoutPinned;
+      localStorage.setItem("orgn_layout_pinned", state.layoutPinned ? "1" : "0");
+      if (state.layoutPinned) {
+        graphSim.alpha = 0;
+      } else {
+        graphSim.alpha = Math.max(graphSim.alpha, 0.25);
+      }
+      updateCosmosButtonsText();
+      showToast(state.layoutPinned ? t().pinLayoutToastOn : t().pinLayoutToastOff);
+      ensureAnimationLoop();
+    });
     $("fitBtn").addEventListener("click", () => {
-      fitGraphCamera(graphSim.nodes.length);
-      graphSim.alpha = Math.max(graphSim.alpha, 0.38);
+      fitGraphCamera(graphSim.nodes.length, true);
+      if (!state.layoutPinned) {
+        graphSim.alpha = Math.max(graphSim.alpha, 0.38);
+      }
     });
     $("dim2dBtn").addEventListener("click", () => setMapDim("2d", true));
     $("dim3dBtn").addEventListener("click", () => {
@@ -6900,6 +7422,27 @@
 
     $("starCardClose").addEventListener("click", () => {
       state.selectedMapUri = "";
+      state.egoHop = 0;
+      syncStarInspectorCard();
+    });
+    $("ego1Btn").addEventListener("click", () => {
+      if (!state.selectedMapUri) return;
+      state.egoHop = state.egoHop === 1 ? 0 : 1;
+      syncStarInspectorCard();
+    });
+    $("ego2Btn").addEventListener("click", () => {
+      if (!state.selectedMapUri) return;
+      state.egoHop = state.egoHop === 2 ? 0 : 2;
+      syncStarInspectorCard();
+    });
+    $("starPathBtn").addEventListener("click", () => {
+      if (!state.selectedMapUri) return;
+      if (state.pathSourceUri === state.selectedMapUri) {
+        state.pathSourceUri = "";
+      } else {
+        clearPathHighlight(false);
+        state.pathSourceUri = state.selectedMapUri;
+      }
       syncStarInspectorCard();
     });
     $("starReadBtn").addEventListener("click", () => openDrawer(state.selectedMapUri));
@@ -6913,7 +7456,7 @@
         state.branchGroup = chip.dataset.bgroup;
         state.sidebarUserPinned = null;
         document.querySelectorAll(".group-chip").forEach((c) => c.classList.toggle("active", c === chip));
-        rebuildGraphFromSnapshot(true);
+        rebuildGraphFromSnapshot(false, { userFilter: true });
       });
     });
 
@@ -6921,14 +7464,14 @@
       btn.addEventListener("click", () => {
         state.mapFilter = btn.dataset.filter;
         document.querySelectorAll(".filter-chip").forEach((b) => b.classList.toggle("active", b === btn));
-        rebuildGraphFromSnapshot(false);
+        rebuildGraphFromSnapshot(false, { userFilter: true });
       });
     });
 
     $("mapSearch").addEventListener("input", (ev) => {
       state.mapQuery = ev.target.value || "";
       state.sidebarUserPinned = null;
-      rebuildGraphFromSnapshot(false);
+      rebuildGraphFromSnapshot(false, { userFilter: true });
     });
 
     $("pruneBtn").addEventListener("click", () => {
@@ -7215,7 +7758,7 @@
         state.branchGroup = "shields";
         state.sidebarUserPinned = null;
         document.querySelectorAll(".group-chip").forEach((c) => c.classList.toggle("active", c.dataset.bgroup === "shields"));
-        rebuildGraphFromSnapshot(true);
+        rebuildGraphFromSnapshot(false, { userFilter: true });
       });
     }
     $("antibodiesCard").querySelectorAll(".ab-inspect-btn").forEach((btn) => {
@@ -7467,6 +8010,8 @@
     } catch (_) {}
     state.activeFlow = null;
     state.selectedMapUri = "";
+    state.egoHop = 0;
+    clearPathHighlight(true);
     state.slicePreviewCache = {};
     _loadedOnce = false;
     loadSnapshot(true);

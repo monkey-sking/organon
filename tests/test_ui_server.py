@@ -1146,6 +1146,142 @@ class OrganonUIServerTestCase(unittest.TestCase):
         self.assertEqual(custom_edge.reason, "Promoted from AMH cross-AI bridge")
         self.assertEqual(blank_edge.reason, "Promoted to permanent explicit synapse in Organon UI")
 
+    def test_sse_broadcaster_deduplicates_unchanged_data_sig(self) -> None:
+        sub_q = self.srv.broadcaster.subscribe()
+        try:
+            # Ensure initial connection exists in SQLite
+            syn = self.tree.synapses_for_root(self.repo)
+            known = self.tree.all_known_leaves(self.repo)
+            self.assertTrue(syn.sync_fts_leaves(known))
+
+            # Wait >1 poll interval to verify an FTS-only write (data_version bump with same data_sig) emits NO event
+            time.sleep(0.55)
+            self.assertTrue(
+                sub_q.empty(),
+                f"Expected no SSE update for FTS-only write, got {sub_q.qsize()} event(s)",
+            )
+
+            # Force another unrelated SQLite write bumping PRAGMA data_version without touching telemetry_events/synapses
+            ext = sqlite3.connect(str(self.db_path), timeout=2.0)
+            try:
+                ext.execute("CREATE TABLE IF NOT EXISTS _sse_noop_probe (id INTEGER PRIMARY KEY, val TEXT)")
+                ext.execute("INSERT INTO _sse_noop_probe (val) VALUES ('bump')")
+                ext.commit()
+            finally:
+                ext.close()
+            time.sleep(0.55)
+            self.assertTrue(
+                sub_q.empty(),
+                "Expected no SSE update when PRAGMA data_version bumps without changing (MAX(telemetry_events.id), COUNT(synapses))",
+            )
+
+            # Now perform a real telemetry write; SSE must notify within 2s
+            ext_tree = OrganonTree(db_path=self.db_path, home=self.home)
+            ext_tree.activate("doc://docs/sync-engine.md", root=self.repo, session_id="sse-real")
+            msg = sub_q.get(timeout=2.0)
+            payload = json.loads(msg)
+            self.assertEqual(payload["kind"], "sqlite_change")
+        finally:
+            self.srv.broadcaster.unsubscribe(sub_q)
+
+    def test_snapshot_filters_foreign_repo_relative_uris(self) -> None:
+        # Seed a global rule and mounted external doc so we verify allowed prefixes stay visible
+        g_rule = self.home / ".gemini" / "GEMINI.md"
+        g_rule.parent.mkdir(parents=True, exist_ok=True)
+        g_rule.write_text("# Global Gemini Rule\n", encoding="utf-8")
+
+        ext_vault = self.base / "ext-scope-vault"
+        ext_vault.mkdir(parents=True, exist_ok=True)
+        (ext_vault / "shared-note.md").write_text("# Shared Note\n", encoding="utf-8")
+        add_mount("doc", "sharedkb", ext_vault, home=self.home)
+
+        syn = self.tree.synapses_for_root(self.repo)
+        # Foreign repo-local URIs (not in demo-repo by_uri)
+        foreign_doc = "doc://Docs/Pricing-and-Promotions.md"
+        foreign_rule = "rule://.agents/rules/foreign-only.md"
+        syn.connect(foreign_doc, "skill://wal-doctor", reason="foreign doc edge")
+        syn.connect(foreign_rule, "skill://wal-doctor", reason="foreign rule edge")
+        syn.add_antibody(foreign_doc, "skill://wal-doctor", hazard="Foreign antibody must not leak")
+
+        # Foreign Hebbian co-activations + auto-promotion candidate
+        now = time.time()
+        for idx, sess in enumerate(("f-s1", "f-s2", "f-s3")):
+            syn.record_activation(sess, foreign_doc, now=now - 120 + idx * 10)
+            syn.record_activation(sess, "skill://wal-doctor", now=now - 119 + idx * 10)
+            syn.record_activation(sess, foreign_doc, now=now - 60 + idx * 10)
+            syn.record_activation(sess, "skill://wal-doctor", now=now - 59 + idx * 10)
+
+        # Valid local (#anchor), mounted, and global edges
+        syn.connect("doc://docs/sync-engine.md#CRDT Loop", "skill://wal-doctor", reason="local anchor edge")
+        syn.connect("doc://mount/sharedkb/shared-note.md", "skill://wal-doctor", reason="mounted edge")
+        syn.connect("rule://global/GEMINI.md", "skill://wal-doctor", reason="global rule edge")
+        syn.connect("rule://host/custom.md", "skill://wal-doctor", reason="host rule edge")
+
+        # Valid local Hebbian promotion candidate
+        for sess in ("l-s1", "l-s2"):
+            syn.record_activation(sess, "rule://.agents/rules/sqlite-wal.md", now=now - 40)
+            syn.record_activation(sess, "skill://wal-doctor", now=now - 39)
+
+        snap = self._get_json("/api/snapshot?fresh=1")
+        km_edges = snap["knowledge_map"]["edges"]
+        edge_uris = {e["source"] for e in km_edges} | {e["target"] for e in km_edges}
+        self.assertNotIn(foreign_doc, edge_uris)
+        self.assertNotIn(foreign_rule, edge_uris)
+        self.assertIn("doc://docs/sync-engine.md", edge_uris)
+        self.assertIn("doc://mount/sharedkb/shared-note.md", edge_uris)
+        self.assertIn("rule://global/GEMINI.md", edge_uris)
+        self.assertIn("rule://host/custom.md", edge_uris)
+
+        ab_uris = {a["source_uri"] for a in snap["knowledge_map"]["antibodies"]} | {
+            a["target_uri"] for a in snap["knowledge_map"]["antibodies"]
+        }
+        self.assertNotIn(foreign_doc, ab_uris)
+
+        promo_uris = {p["source_uri"] for p in snap["distill"]["promotions"]} | {
+            p["target_uri"] for p in snap["distill"]["promotions"]
+        }
+        self.assertNotIn(foreign_doc, promo_uris)
+        self.assertIn("rule://.agents/rules/sqlite-wal.md", promo_uris)
+
+        auto_uris = {a["source_uri"] for a in snap["distill"]["auto_promoted"]} | {
+            a["target_uri"] for a in snap["distill"]["auto_promoted"]
+        }
+        self.assertNotIn(foreign_doc, auto_uris)
+
+    def test_html_includes_physics_stability_pin_ego_hop_and_pathfinding(self) -> None:
+        status, raw = self._request_raw("GET", "/")
+        self.assertEqual(status, 200)
+        html = raw.decode("utf-8")
+
+        for token in (
+            'id="pinLayoutBtn"',
+            "state.layoutPinned",
+            'aria-pressed="false"',
+            'id="ego1Btn"',
+            'id="ego2Btn"',
+            'id="starPathBtn"',
+            'id="starPathBox"',
+            "computeEgoSubgraph",
+            "computeShortestSynapsePath",
+            "pathSourceUri",
+            "pathHighlightUris",
+            "pathHighlightEdges",
+            "Math.min(1, alpha * 4)",
+            "graphSim.draggingNode ? 0.35 : 0.0",
+            "Math.max(-120, Math.min(120, ev.deltaY))",
+            "userFilter",
+            "findExistingNeighborPos",
+            "🔗 寻路",
+            "🔗 Path",
+        ):
+            self.assertIn(token, html)
+
+        # Ensure old equilibrium-breaking asymmetry & pointerdown reheat spikes are gone
+        self.assertNotIn("Math.max(0.18, alpha)", html)
+        self.assertNotIn("Math.max(0.25, alpha)", html)
+        self.assertNotIn("floorAlpha = graphSim.draggingNode ? 0.35 : 0.003", html)
+        self.assertNotIn("graphSim.alpha = Math.max(graphSim.alpha, 0.52)", html)
+
 
 if __name__ == "__main__":
     unittest.main()

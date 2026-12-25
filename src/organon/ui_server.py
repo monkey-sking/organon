@@ -889,14 +889,44 @@ def build_ui_snapshot(
             "reason": ie["reason"],
         }
 
+    def _uri_in_current_workspace(uri: str) -> bool:
+        u = str(uri or "").strip()
+        if not u:
+            return False
+        if u.startswith(("doc://", "rule://")) and not u.startswith(
+            ("doc://mount/", "rule://mount/", "rule://global/", "rule://host/")
+        ):
+            return u.split("#", 1)[0] in by_uri
+        return True
+
     with syn.read_session():
-        stored_edges = syn.all_stored_edges()
+        stored_edges = [
+            row
+            for row in syn.all_stored_edges()
+            if _uri_in_current_workspace(str(row["source_uri"]))
+            and _uri_in_current_workspace(str(row["target_uri"]))
+        ]
         recent_telem_80 = syn.recent_telemetry_events(limit=80)
         recent_act_rows = syn.activations_since(since_ts=0.0, limit=80)
-        promo_edges = syn.top_hebbian_edges(min_coactivations=2, limit=6)
+        promo_edges = [
+            pe
+            for pe in syn.top_hebbian_edges(min_coactivations=2, limit=6)
+            if _uri_in_current_workspace(pe.source_uri)
+            and _uri_in_current_workspace(pe.target_uri)
+        ]
         if not promo_edges:
-            promo_edges = syn.top_hebbian_edges(min_coactivations=1, limit=4)
-        recent_auto_promos = syn.recent_auto_promotions(limit=8)
+            promo_edges = [
+                pe
+                for pe in syn.top_hebbian_edges(min_coactivations=1, limit=4)
+                if _uri_in_current_workspace(pe.source_uri)
+                and _uri_in_current_workspace(pe.target_uri)
+            ]
+        recent_auto_promos = [
+            ap
+            for ap in syn.recent_auto_promotions(limit=8)
+            if _uri_in_current_workspace(str(ap["source_uri"]))
+            and _uri_in_current_workspace(str(ap["target_uri"]))
+        ]
 
         active_antibodies: List[Dict[str, Any]] = []
         seen_ab_pairs: Set[Tuple[str, str]] = set()
@@ -1360,8 +1390,10 @@ class _SSEBroadcaster:
                     conn_dv = dv
                     data_sig = self._read_data_sig(conn)
                     with self._lock:
+                        prev = self._last_data_sig
                         self._last_data_sig = data_sig
-                    self.notify_now("sqlite_change")
+                    if prev is not None and data_sig != prev:
+                        self.notify_now("sqlite_change")
                 except sqlite3.Error:
                     if conn is not None:
                         try:
