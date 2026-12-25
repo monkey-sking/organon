@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 
+from organon.cli import main as cli_main
 from organon.probe import main as probe_main, probe_antibody
 
 
@@ -159,6 +160,64 @@ class AntibodyProbeTests(unittest.TestCase):
         self.assertEqual(parsed["verdict"], "promote")
         after = _snapshot_repo(self.repo)
         self.assertEqual(before, after)
+
+    def test_cli_probe_subcommand_dispatch(self) -> None:
+        cand_good = self.base / "cand-good.md"
+        cand_good.write_text(
+            "# Retro: GraphQL Batch Query DoS\n\n"
+            "- **Incident**: Unbounded GraphQL query batching exhausted worker memory.\n"
+            "- **Guard**: Cap batch size to 10 in `scripts/gate.sh`.\n",
+            encoding="utf-8",
+        )
+        buf_good = io.StringIO()
+        with redirect_stdout(buf_good):
+            rc_good = cli_main(
+                [
+                    "probe",
+                    "--root",
+                    str(self.repo),
+                    "--candidate",
+                    str(cand_good),
+                    "--target-rel",
+                    "docs/retro/retro-graphql-batch-dos.md",
+                    "--target-query",
+                    "graphql batch query memory exhaustion",
+                    "--noise-query",
+                    "how is the weather tomorrow",
+                    "--require-promote",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc_good, 0)
+        self.assertEqual(json.loads(buf_good.getvalue())["verdict"], "promote")
+
+        buf_hold = io.StringIO()
+        with redirect_stdout(buf_hold):
+            rc_hold = cli_main(
+                [
+                    "probe",
+                    "--root",
+                    str(self.repo),
+                    "--candidate",
+                    str(cand_good),
+                    "--target-rel",
+                    "docs/retro/retro-graphql-batch-dos.md",
+                    "--target-query",
+                    "unrelated rust borrow checker lifetime",
+                    "--require-promote",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc_hold, 1)
+        self.assertEqual(json.loads(buf_hold.getvalue())["verdict"], "hold")
+
+        buf_help = io.StringIO()
+        with redirect_stdout(buf_help):
+            with self.assertRaises(SystemExit) as ctx:
+                cli_main(["probe", "--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn("--candidate", buf_help.getvalue())
+        self.assertIn("--target-query", buf_help.getvalue())
 
 
 if __name__ == "__main__":

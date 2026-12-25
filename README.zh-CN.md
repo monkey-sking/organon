@@ -330,6 +330,8 @@ skill-meta search "review"                       # skill-meta list|search|show|s
 docs-meta search "auth" --root /path/to/repo     # docs-meta list|search|section|serve
 ```
 
+> 候选复盘抗体反事实探测门禁（隔离临时副本运行，绝不改动原仓）：`orgn probe --root <repo> --candidate <file> [--target-rel <path>] --target-query <q> [--noise-query <q>] [--json] [--require-promote]`（详见 `orgn probe --help`）。
+
 ### 4. 无感生命周期 Hooks（`orgn tap` 与 `orgn hook recall`）
 
 执行 `orgn hosts --install` 时会自动为 **Antigravity**（`~/.gemini/config/plugins/organon-tap/{plugin.json,hooks.json}`）和 **Claude Code**（`~/.claude/settings.json`）幂等安装无感 Hooks：

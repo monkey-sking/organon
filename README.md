@@ -332,6 +332,8 @@ skill-meta search "review"                       # skill-meta list|search|show|s
 docs-meta search "auth" --root /path/to/repo     # docs-meta list|search|section|serve
 ```
 
+> Counterfactual antibody probe gate (isolated temp copy, never mutates the repo): `orgn probe --root <repo> --candidate <file> [--target-rel <path>] --target-query <q> [--noise-query <q>] [--json] [--require-promote]` (see `orgn probe --help`).
+
 ### 4. Passive Lifecycle Hooks (`orgn tap` & `orgn hook recall`)
 
 Running `orgn hosts --install` automatically wires passive hooks for **Antigravity** (`~/.gemini/config/plugins/organon-tap/{plugin.json,hooks.json}`) and **Claude Code** (`~/.claude/settings.json`):

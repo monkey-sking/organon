@@ -15,6 +15,7 @@ from .hosts import inspect_hosts, install_hosts
 from .mcp_proxy.__main__ import main as mcp_proxy_main
 from .mcp_server import serve_stdio
 from .mounts import VALID_MOUNT_BRANCHES, add_mount, load_mounts, remove_mount
+from .probe import main as probe_main
 from .roles import load_roles, render_role_brief
 from .slim import apply_slim, audit_bloat, render_audit_report, restore_slim
 from .tap import run_hook_recall, run_tap_from_stdin
@@ -149,6 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser("mcp", help="Run built-in mcp-meta proxy (serve/list/call/import)")
+    sub.add_parser("probe", help="Counterfactual Propose–Probe–Compose evaluator for candidate retro antibodies")
 
     p_serve = sub.add_parser("serve", help="Run stdio MCP server (auto-mounts mcp_tools/mcp_call when servers.json exists)")
     proxy_grp = p_serve.add_mutually_exclusive_group()
@@ -162,6 +164,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "mcp":
         return mcp_proxy_main(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "probe":
+        return probe_main(raw_argv[1:])
 
     parser = build_parser()
     args = parser.parse_args(raw_argv)
