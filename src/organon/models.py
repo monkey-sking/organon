@@ -18,6 +18,8 @@ class LeafNode:
     start_line: Optional[int] = None
     end_line: Optional[int] = None
     tags: List[str] = field(default_factory=list)
+    status: str = "active"
+    superseded_by: Optional[str] = None
 
 
 @dataclass
@@ -26,8 +28,9 @@ class SynapseEdge:
 
     source_uri: str
     target_uri: str
-    kind: str  # "innate" | "hebbian" | "explicit"
+    kind: str  # "innate" | "hebbian" | "explicit" | "antibody"
     weight: float
     coactivations: int = 0
     reason: str = ""
     distinct_sessions: int = 0
+    relation: str = ""  # "" | "supersedes" | "contradicts" | "corroborates" | "extends"

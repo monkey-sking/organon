@@ -10,9 +10,11 @@ from typing import Any, Dict, Optional
 
 from . import __version__
 from .distill import render_distill_report
+from .epistemic import EPISTEMIC_RELATIONS
 from .mcp_proxy.config import ConfigError, USER_CONFIG_PATHS, load_config, resolve_config_path
 from .mcp_proxy.rpc import PROTOCOL_VERSIONS
 from .mcp_proxy.server import MetaServer
+from .mcp_search import configure_utf8_stdio, render_enriched_mcp_search
 from .roles import load_roles, render_role_brief
 from .tree import OrganonTree
 
@@ -29,7 +31,7 @@ MCP_TOOLS = [
     },
     {
         "name": "organon_search",
-        "description": "L1 sparse search across all 5 branches (skill, doc, rule, mcp, memory) or one specific branch. Supports multi-subquery RRF fusion (`queries`), `mode` (`retrieval` broad recall vs `qa` precision-first), and optional `tags`/`path_prefix`/`since_days` filters.",
+        "description": "L1 sparse + in-memory Okapi BM25 + 1-hop epistemic hybrid search across all 5 branches (skill, doc, rule, mcp, memory). Demotes deprecated leaves, promotes active replacements (`SUPERSEDED_BY`), surfaces linked `antibody` guardrails, and supports RRF `queries` and `tags`/`path_prefix`/`since_days` filters.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -48,6 +50,11 @@ MCP_TOOLS = [
                     "type": "string",
                     "enum": ["retrieval", "qa"],
                     "description": "Search intent mode: 'retrieval' (default broad recall) or 'qa' (precision-first, prunes low-confidence noise).",
+                },
+                "expand_hops": {
+                    "type": "integer",
+                    "enum": [0, 1],
+                    "description": "1-hop epistemic & antibody synapse expansion (default 1; set 0 for pure lexical).",
                 },
                 "tags": {
                     "type": "array",
@@ -88,7 +95,7 @@ MCP_TOOLS = [
     },
     {
         "name": "organon_synapses",
-        "description": "Inspect lateral synapses for a leaf URI, wire an explicit/antibody/candidate_antibody edge, promote or list staged candidate antibodies, or disconnect an existing edge.",
+        "description": "Inspect lateral synapses for a leaf URI, wire an explicit/antibody/candidate_antibody edge (with optional epistemic `relation`), promote or list staged candidate antibodies, or disconnect an existing edge.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -98,6 +105,11 @@ MCP_TOOLS = [
                     "type": "string",
                     "enum": ["explicit", "antibody", "candidate_antibody"],
                     "description": "Edge kind when wiring (default explicit; use candidate_antibody to stage an unreviewed pitfall).",
+                },
+                "relation": {
+                    "type": "string",
+                    "enum": sorted(EPISTEMIC_RELATIONS),
+                    "description": "Optional typed epistemic subtype (`supersedes`, `contradicts`, `corroborates`, `extends`).",
                 },
                 "promote": {"type": "boolean", "description": "Set true with uri and connect_to to promote a staged candidate_antibody to active antibody."},
                 "list_staged": {"type": "boolean", "description": "Set true to list pending staged candidate antibodies awaiting review."},
@@ -197,9 +209,7 @@ def handle_rpc_request(
 ) -> Optional[Dict[str, Any]]:
     req_id = req.get("id")
     method = req.get("method")
-    if method in ("notifications/initialized", "notifications/cancelled"):
-        return None
-    if req_id is None:
+    if method in ("notifications/initialized", "notifications/cancelled") or req_id is None:
         return None
 
     raw_params = req.get("params")
@@ -245,11 +255,7 @@ def handle_rpc_request(
                 "result": {"content": [{"type": "text", "text": text}], "isError": is_err},
             }
         if proxy is not None and tool_name == "mcp_call":
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": proxy.tool_mcp_call_result(args),
-            }
+            return {"jsonrpc": "2.0", "id": req_id, "result": proxy.tool_mcp_call_result(args)}
 
         if tool_name == "organon_tree":
             ov = tree.overview(root=root)
@@ -260,11 +266,10 @@ def handle_rpc_request(
             ]
             for br, cnt in ov["branches"].items():  # type: ignore[union-attr]
                 lines.append(f"- `{br}://` : {cnt} leaves")
-            mount_contexts = ov.get("mount_contexts") or []
-            if mount_contexts:
-                lines.append("Mount contexts:")
-                for mc in mount_contexts:  # type: ignore[union-attr]
-                    lines.append(f"- `{mc['branch']}://mount/{mc['alias']}/` [{mc['scope']}] — {mc['context']}")
+            for mc in ov.get("mount_contexts") or []:  # type: ignore[union-attr]
+                if lines[-1].startswith("- `") and "Mount contexts:" not in lines:
+                    lines.append("Mount contexts:")
+                lines.append(f"- `{mc['branch']}://mount/{mc['alias']}/` [{mc['scope']}] — {mc['context']}")
             text = "\n".join(lines)
         elif tool_name == "organon_search":
             q = str(args.get("query") or "")
@@ -273,6 +278,7 @@ def handle_rpc_request(
             br = args.get("branch")
             limit = int(args.get("limit") or 8)
             mode = str(args.get("mode") or "retrieval")
+            expand_hops = int(args["expand_hops"]) if args.get("expand_hops") is not None else 1
             raw_tags = args.get("tags")
             tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else None
             path_prefix = str(args["path_prefix"]) if args.get("path_prefix") else None
@@ -288,13 +294,19 @@ def handle_rpc_request(
                 since_days=since_days,
                 queries=queries,
             )
-            mode_tag = f" [mode={mode}]" if mode != "retrieval" else ""
-            label_parts = [s.strip() for s in ([q] + list(queries or [])) if s and s.strip()]
-            q_label = " | ".join(dict.fromkeys(label_parts)) or q
-            lines = [f"Found {len(hits)} leaf(s) matching '{q_label}'{mode_tag}:"]
-            for score, node in hits:
-                lines.append(f"- [{score}] `{node.uri}` — {node.title}: {node.summary}")
-            text = "\n".join(lines)
+            has_filters = bool(tags or path_prefix or (since_days is not None) or mode == "qa" or queries)
+            text = render_enriched_mcp_search(
+                tree,
+                hits,
+                query=q,
+                queries=queries,
+                branch=br,
+                root=root,
+                limit=limit,
+                mode=mode,
+                has_filters=has_filters,
+                expand_hops=expand_hops,
+            )
         elif tool_name == "organon_activate":
             sid = str(args.get("session_id") or "mcp")
             offset = int(args.get("offset") or 1)
@@ -306,18 +318,14 @@ def handle_rpc_request(
                     single = str(args.get("uri")).strip()
                     if single and single not in uri_list:
                         uri_list.insert(0, single)
-                _, rendered, _ = tree.activate_batch(
-                    uri_list, root=root, session_id=sid, offset=offset, outline=outline
-                )
-                text = rendered
+                _, text, _ = tree.activate_batch(uri_list, root=root, session_id=sid, offset=offset, outline=outline)
             else:
-                uri = str(args.get("uri") or "")
-                _, rendered, _ = tree.activate(uri, root=root, session_id=sid, offset=offset, outline=outline)
-                text = rendered
+                _, text, _ = tree.activate(str(args.get("uri") or ""), root=root, session_id=sid, offset=offset, outline=outline)
         elif tool_name == "organon_synapses":
             uri = args.get("uri")
             connect_to = args.get("connect_to")
             edge_kind = str(args.get("kind") or "explicit")
+            relation = str(args.get("relation") or "").strip().lower()
             do_disconnect = bool(args.get("disconnect"))
             do_promote = bool(args.get("promote"))
             do_list_staged = bool(args.get("list_staged"))
@@ -338,24 +346,27 @@ def handle_rpc_request(
                     text = f"Disconnected `{uri}` <-> `{connect_to}` (removed {removed} edge(s))"
                 elif do_promote:
                     promoted = syn.promote_antibody(str(uri), str(connect_to))
-                    if promoted:
-                        text = f"Promoted staged candidate antibody to active: `{uri}` -> `{connect_to}`"
-                    else:
-                        text = f"No pending staged candidate antibody found for `{uri}` -> `{connect_to}`."
+                    text = (
+                        f"Promoted staged candidate antibody to active: `{uri}` -> `{connect_to}`"
+                        if promoted
+                        else f"No pending staged candidate antibody found for `{uri}` -> `{connect_to}`."
+                    )
                 elif edge_kind == "candidate_antibody":
-                    syn.add_antibody(str(uri), str(connect_to), hazard=reason, guard=guard, staging=True)
+                    syn.add_antibody(str(uri), str(connect_to), hazard=reason, guard=guard, staging=True, relation=relation)
                     text = f"Staged candidate antibody (pending review): `{uri}` -> `{connect_to}` ({reason})"
                 elif edge_kind == "antibody":
-                    syn.add_antibody(str(uri), str(connect_to), hazard=reason, guard=guard)
+                    syn.add_antibody(str(uri), str(connect_to), hazard=reason, guard=guard, relation=relation)
                     text = f"Registered immune antibody: `{uri}` -> `{connect_to}` ({reason})"
                 else:
-                    syn.connect(str(uri), str(connect_to), reason=reason)
-                    text = f"Wired bidirectional synapse: `{uri}` <-> `{connect_to}` ({reason})"
+                    syn.connect(str(uri), str(connect_to), reason=reason, relation=relation)
+                    rel_tag = f" [{relation}]" if relation else ""
+                    text = f"Wired synapse{rel_tag}: `{uri}` <-> `{connect_to}` ({reason})"
             elif uri:
                 edges = syn.spread(str(uri), known_leaves=tree.all_known_leaves(root), top_k=10)
                 lines = [f"Synapses for `{uri}` ({len(edges)}):"]
                 for e in edges:
-                    lines.append(f"- `{e.target_uri}` (weight={e.weight:.2f}, {e.kind}: {e.reason})")
+                    rel_tag = f"[{e.relation}] " if getattr(e, "relation", "") else ""
+                    lines.append(f"- `{e.target_uri}` (weight={e.weight:.2f}, {e.kind}: {rel_tag}{e.reason})")
                 text = "\n".join(lines)
             else:
                 ov = tree.overview(root=root)
@@ -375,39 +386,25 @@ def handle_rpc_request(
         elif tool_name == "organon_prune":
             min_w = float(args.get("min_weight") if args.get("min_weight") is not None else 0.15)
             sess_pref = str(args["session"]) if args.get("session") else None
-            do_orphans = bool(args.get("prune_orphans"))
             stats = tree.prune_with_context(
                 min_weight=min_w,
                 session_prefix=sess_pref,
-                prune_orphans=do_orphans,
+                prune_orphans=bool(args.get("prune_orphans")),
                 root=root,
             )
             text = (
                 f"Sleep consolidation complete: auto_promoted={stats.get('auto_promoted', 0)}, "
-                f"pruned_synapses={stats['pruned_synapses']} "
-                f"(orphans={stats['pruned_orphans']}), "
+                f"pruned_synapses={stats['pruned_synapses']} (orphans={stats['pruned_orphans']}), "
                 f"pruned_activations={stats['pruned_activations']}, remaining={stats['remaining_synapses']}"
             )
         elif tool_name == "organon_distill":
             text = render_distill_report(tree, root=root)
         else:
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32601, "message": f"Method not found: {tool_name}"},
-            }
+            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {tool_name}"}}
 
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {"content": [{"type": "text", "text": text}]},
-        }
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": text}]}}
 
-    return {
-        "jsonrpc": "2.0",
-        "id": req_id,
-        "error": {"code": -32601, "message": f"Unsupported method: {method}"},
-    }
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unsupported method: {method}"}}
 
 
 def serve_stdio(
@@ -415,13 +412,9 @@ def serve_stdio(
     with_proxy: Optional[bool] = None,
     proxy_config: Optional[str] = None,
 ) -> None:
+    configure_utf8_stdio()
     engine = tree or OrganonTree()
-    proxy = build_optional_proxy(
-        with_proxy=with_proxy,
-        proxy_config=proxy_config,
-        home=engine.home,
-        synapses=engine.synapses,
-    )
+    proxy = build_optional_proxy(with_proxy=with_proxy, proxy_config=proxy_config, home=engine.home, synapses=engine.synapses)
     try:
         while True:
             line = sys.stdin.readline()
@@ -441,26 +434,10 @@ def serve_stdio(
                 resp = handle_rpc_request(req, engine, proxy=proxy)
             except (ValueError, TypeError) as exc:
                 print(f"[organon] invalid params: {exc}", file=sys.stderr)
-                resp = (
-                    {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "error": {"code": -32602, "message": f"Invalid params: {exc}"},
-                    }
-                    if req_id is not None
-                    else None
-                )
+                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": f"Invalid params: {exc}"}} if req_id is not None else None
             except Exception as exc:
                 print(f"[organon] internal error: {exc}", file=sys.stderr)
-                resp = (
-                    {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "error": {"code": -32603, "message": f"Internal error: {exc}"},
-                    }
-                    if req_id is not None
-                    else None
-                )
+                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": f"Internal error: {exc}"}} if req_id is not None else None
             if resp is not None:
                 try:
                     sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
