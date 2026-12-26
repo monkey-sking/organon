@@ -434,7 +434,7 @@ class HookRecallTierGatingTestCase(unittest.TestCase):
         tree.synapses.add_antibody(
             "mcp://mailflare",
             "doc://docs/retro/retro-mailflare.md",
-            hazard="Reply from matching 7caifei.com alias only",
+            hazard="Reply from matching example.com alias only",
         )
         rc_ab, out_ab = self._run_recall(
             "Check mailflare reply handling",
@@ -442,7 +442,7 @@ class HookRecallTierGatingTestCase(unittest.TestCase):
             tier="frontier",
         )
         self.assertEqual(rc_ab, 0)
-        self.assertIn("Reply from matching 7caifei.com alias only", out_ab)
+        self.assertIn("Reply from matching example.com alias only", out_ab)
 
         # CLI parser accepts --tier and --min-score
         parser = build_parser()
