@@ -14,6 +14,7 @@ import os
 import pathlib
 import plistlib
 import queue
+import re
 import shutil
 import signal
 import socket
@@ -596,7 +597,7 @@ def build_flow_for_uri(
                 "coactivations": int(item_dict.get("coactivations") or 0),
                 "weight": float(item_dict.get("weight") or 0.7),
                 "reason": str(item_dict.get("reason") or ""),
-                "summary": (lf.summary if lf else str(item_dict.get("reason") or ""))[:140],
+                "summary": _clean_excerpt(lf.summary if lf else str(item_dict.get("reason") or ""), 280),
             }
         )
 
@@ -657,7 +658,7 @@ def build_flow_for_uri(
             "uri": src_uri,
             "short_name": _short_uri_label(src_uri),
             "branch": src_uri.split("://", 1)[0] if "://" in src_uri else "doc",
-            "subtitle": subtitle[:140],
+            "subtitle": _clean_excerpt(subtitle, 280),
             "lines_read": lines_read,
             "bytes_read": active_bytes,
             "snippet": snippet,
@@ -852,12 +853,41 @@ def register_ui_workspace(
     return resolved
 
 
+def _clean_excerpt(text: str, limit: int = 280) -> str:
+    """Trim long text without slicing ASCII words mid-token so CSS line-clamp truncates cleanly."""
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit].rstrip()
+    # Avoid chopping an ASCII word in half (e.g. "drafts fr")
+    if limit < len(clean) and clean[limit].isalnum() and cut and cut[-1].isalnum():
+        sp = cut.rfind(" ")
+        if sp >= int(limit * 0.65):
+            cut = cut[:sp].rstrip(" ,;:-")
+    return cut + "…"
+
+
 def list_known_workspaces(tree: OrganonTree, default_root: pathlib.Path) -> List[Dict[str, str]]:
     """Return selectable repository roots (current root + CLI-registered + recent telemetry roots)."""
     seen: Set[str] = set()
-    out: List[Dict[str, str]] = []
+    entries: List[Tuple[pathlib.Path, str]] = []
     excluded_sys_dirs = {"/tmp", "/private/tmp", "/var", "/private/var"}
     home_resolved = _effective_home(tree)
+    default_resolved = default_root.resolve() if default_root.exists() else default_root
+
+    def _is_transient_scratch(rp: pathlib.Path) -> bool:
+        if rp == default_resolved:
+            return False
+        parts = rp.parts
+        for idx, part in enumerate(parts):
+            if part == ".system_generated":
+                return True
+            if part == "brain" and idx + 2 < len(parts) and parts[idx + 2] == "scratch":
+                return True
+        sp = str(rp)
+        if sp.startswith("/tmp/") or sp.startswith("/private/tmp/"):
+            return True
+        return False
 
     def _add(p: pathlib.Path) -> None:
         try:
@@ -865,14 +895,14 @@ def list_known_workspaces(tree: OrganonTree, default_root: pathlib.Path) -> List
         except OSError:
             return
         sp = str(rp)
-        # Never expose filesystem root (e.g. "/") or transient system directories
-        if rp == rp.parent or sp in excluded_sys_dirs:
+        # Never expose filesystem root (e.g. "/") or transient system/scratch directories
+        if rp == rp.parent or sp in excluded_sys_dirs or _is_transient_scratch(rp):
             return
         if sp in seen or not rp.is_dir():
             return
         seen.add(sp)
         label = "~ (Global)" if rp == home_resolved else (rp.name or sp)
-        out.append({"root": sp, "name": label})
+        entries.append((rp, label))
 
     _add(default_root)
     for reg_root in _load_registered_ui_workspaces(home_resolved):
@@ -887,6 +917,16 @@ def list_known_workspaces(tree: OrganonTree, default_root: pathlib.Path) -> List
                     _add(cand)
     except Exception:
         pass
+
+    # Disambiguate duplicate directory basenames using parent/name
+    name_counts: Dict[str, int] = {}
+    for _, lbl in entries:
+        name_counts[lbl] = name_counts.get(lbl, 0) + 1
+    out: List[Dict[str, str]] = []
+    for rp, lbl in entries:
+        if name_counts.get(lbl, 0) > 1 and lbl != "~ (Global)" and rp.parent.name:
+            lbl = f"{rp.parent.name}/{rp.name}"
+        out.append({"root": str(rp), "name": lbl})
     return out[:12]
 
 
@@ -971,6 +1011,7 @@ def build_ui_snapshot(
         ]
         recent_telem_80 = syn.recent_telemetry_events(limit=80)
         recent_act_rows = syn.activations_since(since_ts=0.0, limit=80)
+        act_counts_by_uri = syn.activation_counts_by_uri()
         promo_edges = [
             pe
             for pe in syn.top_hebbian_edges(min_coactivations=2, limit=6)
@@ -1082,12 +1123,13 @@ def build_ui_snapshot(
                     "uri": r_uri,
                     "short_name": r_info["short_name"],
                     "title": r_info["title"],
-                    "subtitle": r_info["hazard"][:100],
+                    "subtitle": _clean_excerpt(r_info["hazard"], 240),
                     "branch": "shield",
                     "status": eff_status,
                     "days_left": d_left,
                     "degree": degree_by_uri.get(r_uri, 0),
                     "coactivations": max_co_by_uri.get(r_uri, 0),
+                    "activation_count": int(act_counts_by_uri.get(r_uri, 0)),
                     "guards": r_info["guards"],
                     "mtime": r_info["mtime"],
                     "scope": "mount" if is_mount_retro else "repo",
@@ -1113,12 +1155,13 @@ def build_ui_snapshot(
                     "uri": lf.uri,
                     "short_name": _short_uri_label(lf.uri),
                     "title": lf.title,
-                    "subtitle": lf.summary[:100],
+                    "subtitle": _clean_excerpt(lf.summary, 240),
                     "branch": lf.branch,
                     "status": st,
                     "days_left": d_left,
                     "degree": degree_by_uri.get(lf.uri, 0),
                     "coactivations": max_co_by_uri.get(lf.uri, 0),
+                    "activation_count": int(act_counts_by_uri.get(lf.uri, 0)),
                     "guards": [],
                     "mtime": static.leaf_mtimes.get(lf.uri, 0.0),
                     "scope": scope,
@@ -1139,12 +1182,13 @@ def build_ui_snapshot(
                                 "uri": cand_u,
                                 "short_name": _short_uri_label(cand_u),
                                 "title": _short_uri_label(cand_u),
-                                "subtitle": hz[:100],
+                                "subtitle": _clean_excerpt(hz, 240),
                                 "branch": "shield",
                                 "status": "active",
                                 "days_left": None,
                                 "degree": degree_by_uri.get(cand_u, 1),
                                 "coactivations": 0,
+                                "activation_count": int(act_counts_by_uri.get(cand_u, 0)),
                                 "guards": gds,
                                 "mtime": 0.0,
                                 "scope": "global",
@@ -1154,7 +1198,14 @@ def build_ui_snapshot(
                         )
 
         for col_items in columns.values():
-            col_items.sort(key=lambda c: (-int(c["degree"]), -int(c["coactivations"]), str(c["short_name"])))
+            col_items.sort(
+                key=lambda c: (
+                    -int(c["degree"]),
+                    -int(c["activation_count"]),
+                    -int(c["coactivations"]),
+                    str(c["short_name"]),
+                )
+            )
 
         all_cards = [c for lst in columns.values() for c in lst]
         health_counts = {
@@ -1542,23 +1593,68 @@ _STATIC_ASSETS: Dict[str, str] = {
     "three.organon.min.js": "application/javascript; charset=utf-8",
 }
 _STATIC_ASSET_CACHE: Dict[str, Tuple[float, bytes, bytes]] = {}
-_UI_HTML_CACHE: Optional[Tuple[float, bytes, bytes, str]] = None
+_UI_HTML_CACHE: Optional[Tuple[Tuple[Tuple[str, int, int], ...], bytes, bytes, str]] = None
+_UI_INCLUDE_RE = re.compile(
+    r"^[ \t]*(?:/\*\s*@include\s+([^\s*]+)\s*\*/|//\s*@include\s+(\S+)|<!--\s*@include\s+(\S+)\s*-->)[ \t]*$",
+    re.MULTILINE,
+)
+
+
+def _ui_assets_dir() -> pathlib.Path:
+    return (pathlib.Path(__file__).resolve().parent / "ui_assets").resolve()
+
+
+def _resolve_ui_include(assets_dir: pathlib.Path, rel_path: str) -> pathlib.Path:
+    assets_root = assets_dir.resolve()
+    candidate = (assets_root / rel_path).resolve()
+    try:
+        candidate.relative_to(assets_root)
+    except ValueError as exc:
+        raise ValueError(f"Unsafe UI asset include path: {rel_path}") from exc
+    if not candidate.is_file():
+        raise FileNotFoundError(f"Missing UI asset include: {rel_path}")
+    return candidate
+
+
+def _ui_html_fingerprint(assets_dir: pathlib.Path) -> Tuple[Tuple[str, int, int], ...]:
+    files: List[pathlib.Path] = [assets_dir / "index.html"]
+    for subdir in ("styles", "js"):
+        d = assets_dir / subdir
+        if d.is_dir():
+            files.extend(sorted(p for p in d.iterdir() if p.is_file()))
+    fp: List[Tuple[str, int, int]] = []
+    for p in files:
+        st = p.stat()
+        fp.append((str(p.relative_to(assets_dir)), st.st_mtime_ns, st.st_size))
+    return tuple(fp)
+
+
+def _assemble_ui_html(assets_dir: pathlib.Path) -> bytes:
+    template = (assets_dir / "index.html").read_text(encoding="utf-8")
+
+    def _replace(match: re.Match[str]) -> str:
+        rel = match.group(1) or match.group(2) or match.group(3) or ""
+        inc_path = _resolve_ui_include(assets_dir, rel)
+        return inc_path.read_text(encoding="utf-8")
+
+    assembled = _UI_INCLUDE_RE.sub(_replace, template)
+    return assembled.encode("utf-8")
 
 
 def _load_ui_html_cached() -> Tuple[bytes, bytes]:
     global _UI_HTML_CACHE
-    asset_path = pathlib.Path(__file__).resolve().parent / "ui_assets" / "index.html"
-    mtime = asset_path.stat().st_mtime
-    if _UI_HTML_CACHE is not None and _UI_HTML_CACHE[0] == mtime:
+    assets_dir = _ui_assets_dir()
+    fingerprint = _ui_html_fingerprint(assets_dir)
+    if _UI_HTML_CACHE is not None and _UI_HTML_CACHE[0] == fingerprint:
         return (_UI_HTML_CACHE[1], _UI_HTML_CACHE[2])
-    raw = asset_path.read_bytes()
+    raw = _assemble_ui_html(assets_dir)
     gz = gzip.compress(raw, compresslevel=6)
     h = hashlib.sha1()
     h.update(__version__.encode("utf-8"))
     h.update(b":")
     h.update(raw)
     build_id = h.hexdigest()[:12]
-    _UI_HTML_CACHE = (mtime, raw, gz, build_id)
+    _UI_HTML_CACHE = (fingerprint, raw, gz, build_id)
     return (raw, gz)
 
 

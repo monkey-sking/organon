@@ -182,14 +182,16 @@ class OrganonUIServerTestCase(unittest.TestCase):
             "知识地图",
             "Distill",
             "向上蒸馏",
-            "cosmosCanvas",
             "cosmosCanvas3d",
             "cosmosLabelCanvas",
-            "dimToggle",
+            "webglFallback",
             "strataToggleBtn",
             "autoRotateToggle",
             "/assets/three.organon.min.js",
             "cosmos3D",
+            "edgeTubeInst",
+            "createUnitCylinderGeometry",
+            "initCosmos3D",
             "fireNodeDischarge",
             "fireReplayEvent",
             "replayDock",
@@ -209,6 +211,9 @@ class OrganonUIServerTestCase(unittest.TestCase):
             self.assertIn(token, html)
         self.assertNotIn("autoPulse", html)
         self.assertNotIn("Demo Pulse", html)
+        self.assertNotIn('id="dimToggle"', html)
+        self.assertNotIn('id="dim2dBtn"', html)
+        self.assertNotIn("function drawStarGraph(", html)
 
         ext_refs = re.findall(r'<(?:script|link)\b[^>]*(?:src|href)=["\']https?://', html, flags=re.IGNORECASE)
         self.assertEqual(ext_refs, [])
@@ -1272,7 +1277,6 @@ class OrganonUIServerTestCase(unittest.TestCase):
             "pathHighlightEdges",
             "Math.min(1, alpha * 4)",
             "graphSim.draggingNode ? 0.35 : 0.0",
-            "Math.max(-120, Math.min(120, ev.deltaY))",
             "userFilter",
             "findExistingNeighborPos",
             "🔗 寻路",
@@ -1351,7 +1355,7 @@ class OrganonUIServerTestCase(unittest.TestCase):
         finally:
             self.srv.broadcaster.unsubscribe(sub_q)
 
-        # 4. Verify HTML includes hot-reload, ping watchdog, and tab-wake refresh hooks
+        # 4. Verify HTML includes hot-reload, ping watchdog, tab-wake, and replay auto-refresh hooks
         _, raw_html = self._request_raw("GET", "/")
         html = raw_html.decode("utf-8")
         for token in (
@@ -1360,6 +1364,81 @@ class OrganonUIServerTestCase(unittest.TestCase):
             'addEventListener("ping"',
             "onTabWake",
             "isFs",
+            "scheduleReplayRefresh",
+            "replayEventKey",
+            "lastFetchedAt",
+            "sameDay ? clock",
+        ):
+            self.assertIn(token, html)
+
+    def test_wave1_to_wave3_ui_polish_modular_assembly_and_workspace_dedup(self) -> None:
+        from organon.ui_server import _clean_excerpt, _resolve_ui_include, _ui_assets_dir, list_known_workspaces
+
+        # 1. Path traversal guard on @include directives
+        with self.assertRaises(ValueError):
+            _resolve_ui_include(_ui_assets_dir(), "../ui_server.py")
+
+        # 2. Word-boundary safe excerpting never chops ASCII words mid-token
+        sample = "Delegate heavy research and multi-file project file drafts cleanly without chopping"
+        ex = _clean_excerpt(sample, limit=57)
+        self.assertTrue(ex.endswith("…"))
+        self.assertNotIn("drafts cl", ex)
+
+        # 3. Workspace dropdown filters transient brain/*/scratch dirs and disambiguates duplicate basenames
+        w1 = self.base / "projA" / "website"
+        w2 = self.base / "projB" / "website"
+        scratch = self.base / "brain" / "abc-123" / "scratch"
+        for d in (w1, w2, scratch):
+            d.mkdir(parents=True, exist_ok=True)
+        syn = self.tree.synapses_for_root(self.repo)
+        now = time.time()
+        syn.record_telemetry_event("activate", "s1", "doc://a.md", root=str(w1), now=now - 3)
+        syn.record_telemetry_event("activate", "s1", "doc://b.md", root=str(w2), now=now - 2)
+        syn.record_telemetry_event("activate", "s1", "doc://c.md", root=str(scratch), now=now - 1)
+        ws_list = list_known_workspaces(self.tree, self.repo)
+        names = [item["name"] for item in ws_list]
+        roots = [item["root"] for item in ws_list]
+        self.assertNotIn(str(scratch.resolve()), roots)
+        self.assertIn("projA/website", names)
+        self.assertIn("projB/website", names)
+
+        # 4. Cumulative activation_count aggregation (base-URI aligned, deduped across activations & telemetry_events)
+        doc_uri = "doc://docs/sync-engine.md"
+        for idx in range(4):
+            syn.record_activation("sess-act", f"{doc_uri}#crdt-loop" if idx % 2 else doc_uri, now=now - 50 + idx)
+        for idx in range(2):
+            syn.record_telemetry_event("activate", "sess-act", doc_uri, root=str(self.repo), now=now - 10 + idx)
+        rule_uri = "rule://.agents/rules/sqlite-wal.md"
+        for idx in range(3):
+            syn.record_telemetry_event("activate", "sess-tel", f"{rule_uri}#top", root=str(self.repo), now=now - 5 + idx)
+        snap = self._get_json("/api/snapshot")
+        all_nodes = {
+            c["uri"]: c
+            for col in snap["knowledge_map"]["columns"].values()
+            for c in col
+        }
+        self.assertEqual(all_nodes[doc_uri]["activation_count"], 4)
+        self.assertEqual(all_nodes[rule_uri]["activation_count"], 3)
+
+        # 5. Assembled HTML includes sleek scrollbars, SVG icons, Markdown viewer, interactive pyramid, Cmd+K, 3D tubes, log1p sizing & split-screen breakpoints
+        status, raw = self._request_raw("GET", "/")
+        self.assertEqual(status, 200)
+        html = raw.decode("utf-8")
+        for token in (
+            "--scroll-thumb",
+            "function uiIcon(",
+            "function renderRichMarkdown(",
+            "id=\"cmdkModal\"",
+            "bindGlobalKeyboardAndCmdk",
+            "renderLadderDrilldown",
+            "ladder-drilldown",
+            "sphereBlockers",
+            "Math.log1p(act)",
+            "edgeTubeInst",
+            "createUnitCylinderGeometry",
+            "star-act-pill",
+            "@media (max-width: 1024px)",
+            "@media (max-width: 1280px)",
         ):
             self.assertIn(token, html)
 
